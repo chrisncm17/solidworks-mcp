@@ -43,7 +43,7 @@ partial class Worker {
     if(closed&&names.Count<3)throw new Exception("A closed loft needs at least 3 profiles");
     f=cut
      ?d.FeatureManager.InsertCutBlend(closed,true,false,1,st,en,false,0,0,0,true,true) as IFeature
-     :d.FeatureManager.InsertProtrusionBlend2(closed,true,false,1,st,en,1,1,true,true,false,0,0,0,Flag(a,"merge",true),true,true,0) as IFeature;
+     :d.FeatureManager.InsertProtrusionBlend2(closed,true,false,1,st,en,a.ContainsKey("start_length")?Num(a,"start_length"):1,a.ContainsKey("end_length")?Num(a,"end_length"):1,true,true,false,0,0,0,Flag(a,"merge",true),true,true,0) as IFeature;
    }finally{d.ClearSelection2(true);}
    if(f==null)throw new Exception("Loft failed: profiles must be closed, on different planes and in order"+(cut?", and the loft must intersect the body":""));
    result=new{feature=f.Name,inspection=Checked(d)};return true;
@@ -73,9 +73,21 @@ partial class Worker {
   }
   if(op=="circular_pattern"){
    string name=NewName(d,a);int n=Convert.ToInt32(a["count"]);double total=(a.ContainsKey("angle_deg")?Num(a,"angle_deg"):360)*Math.PI/180;
-   d.ClearSelection2(true);if(!SelectAxis(d,a,1))throw new Exception("Axis selection failed");SelectFeatures(d,a,4);
+   // v3.31 (hélice del Tempest: 1 pala + Matriz circular ×4) body_points_mm patterns bodies (Sólidos y superficies, mark 256), as in mirror
+   bool cb=a.ContainsKey("body_points_mm");if(!cb&&!a.ContainsKey("features"))throw new Exception("circular_pattern needs features or body_points_mm");
+   Action seed=()=>{if(cb)foreach(var p in Pts(a,"body_points_mm"))Mark(d,AnyFaceAt(d,p,"body_points_mm").GetBody(),256,"body to pattern");else SelectFeatures(d,a,4);};
+   double v0=cb?PartVolumeMm3(d):-1;
+   d.ClearSelection2(true);if(!SelectAxis(d,a,1))throw new Exception("Axis selection failed");seed();
    var f=(IFeature)d.FeatureManager.FeatureCircularPattern5(n,total,Flag(a,"reverse"),"NULL",false,true,false,false,false,false,1,0,"NULL",false);
-   if(f==null)throw new Exception("Circular pattern failed");Rename(f,name);result=new{feature=f.Name,inspection=Checked(d)};return true;
+   // v3.29 (part-ir axis X before any revolved body): the axis is always its own reference axis from two default planes, so
+   // retry once as a geometry pattern (copies the faces, not the end conditions) and, if that fails too, say what was used
+   bool geometry=false;string axisName=null;
+   if(f==null){try{if(!a.ContainsKey("axis_edge_reference"))axisName=DefaultAxis(d,Str(a,"axis")).Name;}catch{}
+    d.ClearSelection2(true);if(SelectAxis(d,a,1)){seed();f=(IFeature)d.FeatureManager.FeatureCircularPattern5(n,total,Flag(a,"reverse"),"NULL",true,true,false,false,false,false,1,0,"NULL",false);geometry=f!=null;}}
+   if(f==null){d.ClearSelection2(true);throw new Exception("Circular pattern failed (also as a geometry pattern) about "+(axisName!=null?"axis "+Str(a,"axis")+" ("+axisName+", the line where two default planes meet)":"the given edge")+" with "+n+" copies over "+Math.Round(total*180/Math.PI,3)+" deg of "+(cb?"the bodies at body_points_mm":string.Join(", ",Items(a["features"]).Select(Convert.ToString)))+": each copy must stay on the body (a boss must touch it, a cut must cross it) and the axis must be the real axis of the part; check the pattern seed and the axis with sw_inspect");}
+   Rename(f,name);
+   if(cb){double v1=PartVolumeMm3(d);int sb=((object[])((IPartDoc)d).GetBodies2(0,true)??new object[0]).Length;result=new{feature=f.Name,bodies=true,volume_before_mm3=v0,volume_after_mm3=v1,solid_bodies=sb,inspection=Checked(d)};return true;}
+   result=new{feature=f.Name,geometry_pattern=geometry,inspection=Checked(d)};return true;
   }
   if(op=="linear_pattern"){
    string name=NewName(d,a);int n=Convert.ToInt32(a["count"]);double sp=Num(a,"spacing_mm")/1000;

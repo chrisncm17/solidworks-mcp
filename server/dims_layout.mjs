@@ -244,7 +244,9 @@ function rayEnds(ang, v) {
 export function readSheet(geo, opts = {}) {
   const shapes = new Map((opts.shapes?.views ?? []).filter(s => s.rows?.length).map(s => [s.view, s]));
   const views = new Map((geo.views ?? []).filter(v => v.outline_mm).map(v => { const s = shapes.get(v.name), mask = s ? viewMask(s, v) : null; return [v.name, mask ? { ...v, mask } : v]; }));
-  const dims = (geo.dimensions ?? []).map(d => {
+  // v3.38: SolidWorks pads some dimensions (a thickness on an edge-on view) with empty [0,0,0,0] lines; read as lines they
+  // reached the sheet origin and made the whole lower left look taken (a flat view found no free place)
+  const dims = (geo.dimensions ?? []).map(d0 => ({ ...d0, lines: (d0.lines ?? []).filter(l => l.some(v => v !== 0)) })).map(d => {
     const h = d.height || 3.5, w = textWidth(d), scale = views.get(d.view)?.scale;
     const axis = d.hole_callout || d.type === 3 || d.type === 4 ? null : LINEAR_AXIS(d.angle);
     let mode = 'fixed', lin = null, rad = null, ang = null;
@@ -252,6 +254,8 @@ export function readSheet(geo, opts = {}) {
     else if (d.hole_callout) { rad = { center: views.get(d.view) ? [(views.get(d.view).outline_mm[0] + views.get(d.view).outline_mm[2]) / 2, (views.get(d.view).outline_mm[1] + views.get(d.view).outline_mm[3]) / 2] : d.pos }; mode = 'free'; }
     else if (axis) { lin = readLinear(d, axis, scale); if (lin) mode = axis; }
     else if (d.type === 3) { ang = readAngle(d); if (ang) { ang.ends = rayEnds(ang, views.get(d.view)); mode = 'angle'; } }
+    // pinned_names: placed where they are on purpose (an angle of a reference sheet between its two edges): the layout goes around them
+    if (opts.pinned_names?.includes(d.name)) mode = 'fixed';
     const row = { ...d, h, w, axis, mode, lin, rad, ang, box: textBox(d, w, h) };
     return { ...row, ...linesByKind(row) };
   });
@@ -768,8 +772,8 @@ export function reviewDimensions(model, hollows, sizes = null) {
   const dims = model.dims.filter(d => d.name && !d.hole_callout && model.views.has(d.view)), measures = measuresOf(dims);
   const plan = sizes ? planNeeded(sizes, measures, model.views, { callouts: calloutValues(model.dims) }) : planReduction(measures, { pattern_sketches: patternSketches(measures, holeCountsOf(hollows)) });
   const perView = new Map(); for (const d of dims) perView.set(d.view, (perView.get(d.view) ?? 0) + 1);
-  const part = [...model.views.values()].filter(v => v.model_type === 1), ortho = part.filter(v => !v.section && lookAxis(v) !== null);
-  const looks = new Set(ortho.map(lookAxis)), others = part.filter(v => v.section || lookAxis(v) !== null).length;
+  const part = [...model.views.values()].filter(v => v.model_type === 1), ortho = part.filter(v => !v.section && !v.flat && lookAxis(v) !== null);
+  const looks = new Set(ortho.map(lookAxis)), others = part.filter(v => !v.flat && (v.section || lookAxis(v) !== null)).length;
   const share = dims.length ? Math.max(...perView.values()) / dims.length : 0;
   const out = {
     repeated_or_redundant: plan.dropped.length, // sizes said twice, that come from adding others, or that place each hole of a pattern
@@ -918,16 +922,58 @@ export function planReduction(measures, opts = {}) {
   for (const m of rest) {
     if (m.cls === 'X') { kept.push({ ...m, same: 1 }); continue; }
     const k = kept.find(x => sameGroup(x, m));
-    if (k) { k.same++; say(m, 'misma medida que ' + k.name); } else kept.push({ ...m, same: 1 });
+    // v3.39 with a reference sheet that shows this size more times (17.50 and 17.50 on both legs), the repeat stays its own dimension
+    const refN = ref?.length ? ref.filter(x => Math.abs(x - m.value) <= Math.max(0.01, Math.abs(x) * 0.0005)).length : 0;
+    if (k && !(refN > kept.filter(x => VAL(x.value) === VAL(m.value)).length)) { k.same++; say(m, 'misma medida que ' + k.name); }
+    // v3.37 with a reference sheet: as many dimensions of one size as that sheet shows
+    else if (ref?.length && kept.filter(x => VAL(x.value) === VAL(m.value)).length >= ref.filter(x => inRef(m.value) && Math.abs(x - m.value) <= Math.max(0.01, Math.abs(x) * 0.0005)).length) say(m, 'el plano de referencia no tiene más cotas de esa medida');
+    else kept.push({ ...m, same: 1 });
   }
   for (const k of kept) {
     const n = k.cls === 'D' ? holeCount[VAL(k.value)] ?? 0 : 0;
-    if (n > 1 && n >= k.same) k.prefix = n + ' X <MOD-DIAM>'; else if (k.same > 1) k.suffix = ' TYP';
+    // v3.39 a reference sheet (the exercise drawing) never writes TYP: its dimensions go exactly as it shows them
+    if (n > 1 && n >= k.same) k.prefix = n + ' X <MOD-DIAM>'; else if (k.same > 1 && !ref?.length) k.suffix = ' TYP';
   }
-  const missing = ref?.length ? ref.filter(x => !measures.some(m => Math.abs(x - m.value) <= Math.max(0.01, Math.abs(x) * 0.0005))) : [];
+  // what the reference sheet shows more times than the model gives: one entry per dimension still to make
+  const missing = [];
+  if (ref?.length) for (const x of [...new Set(ref.map(VAL))]) {
+    const at = y => Math.abs(y - x) <= Math.max(0.01, Math.abs(x) * 0.0005), need = ref.filter(at).length, have = kept.filter(k => at(k.value)).length;
+    for (let i = have; i < need; i++) missing.push(x);
+  }
   return { kept, dropped, reference_not_found: missing };
 }
 const sketchOf = name => String(name).split('@')[1];
+// v3.41 how many times the part has a round of a size (drawing_part_sizes rounds: one row per axis line and radius): arcs (fillets,
+// rounded corners, slot ends, bends) by radius, whole turns (holes, pins) by diameter. A radius of a whole hole counts the holes.
+// Rounds on one axis line that do not touch along it are each one: the holes of two tabs facing each other, two tabs bent on one line
+export function roundCounts(sizes) {
+  const arcs = {}, whole = {}, add = (o, k, n) => { o[k] = (o[k] ?? 0) + n; };
+  const pieces = spans => { let n = 0, end = -Infinity; for (const [a, b] of [...(spans ?? [])].map(s => [Math.min(...s), Math.max(...s)]).sort((p, q) => p[0] - q[0])) { if (a > end + 0.01) n++; end = Math.max(end, b); } return Math.max(1, n); };
+  for (const r of sizes?.rounds ?? []) if (r.sweep >= 1.5 * Math.PI) add(whole, VAL(2 * r.r), pieces(r.spans)); else add(arcs, VAL(r.r), pieces(r.spans));
+  return { radius: v => arcs[VAL(v)] ?? whole[VAL(2 * v)] ?? 0, diameter: v => whole[VAL(v)] ?? 0 };
+}
+// v3.41 the count texts for the dimensions of a sheet: a radius or diameter of something the part has n > 1 times gets "n X R" / "n X Ø";
+// a chamfer (drawing_part_hollows chamfers: name, count, lengths_mm, angle_deg) is said on its length, "n X 1 X 45°", and its other
+// dimensions (the angle, the second length) go. One that already says how many (a prefix given, "4X" in its text) is left alone
+export function countTexts(dims, counts, chamfers, given = []) {
+  const texts = [], deletes = [], said = [], has = d => given.some(t => t.id === d.id && t.prefix) || /^\s*\d+\s*X/i.test(String(d.text ?? ''));
+  const num = v => String(VAL(v));
+  for (const c of chamfers) {
+    const own = dims.filter(d => sketchOf(d.name) === c.name), len = own.find(d => d.unit === 'mm');
+    if (!len) continue;
+    const other = (c.lengths_mm ?? []).find(v => !near(v, len.value, 0.005));
+    const suffix = c.angle_deg != null ? ' X ' + num(c.angle_deg) + '°' : other != null ? ' X ' + num(other) : ' X 45°';
+    texts.push({ id: len.id, black: true, suffix, ...(c.count > 1 && !has(len) ? { prefix: c.count + ' X ' } : {}) });
+    for (const d of own) if (d !== len && (d.unit === 'deg' || (other != null && near(d.value, other, 0.005)))) deletes.push(d.id);
+    said.push((c.count > 1 ? c.count + ' X ' : '') + num(len.value) + suffix + ' (' + c.name + ')');
+  }
+  for (const d of dims) {
+    if (d.hole_callout || (d.type !== 5 && d.type !== 6) || has(d) || texts.some(t => t.id === d.id)) continue;
+    const n = d.type === 5 ? counts.radius(d.value) : counts.diameter(d.value);
+    if (n > 1) { texts.push({ id: d.id, black: true, prefix: n + (d.type === 5 ? ' X R' : ' X <MOD-DIAM>') }); said.push(n + (d.type === 5 ? ' X R' : ' X Ø') + num(d.value) + ' (' + d.view + ')'); }
+  }
+  return { texts, deletes, said };
+}
 const holeCountsOf = hollows => { const n = {}; for (const h of hollows?.holes ?? []) n[VAL(h.diameter_mm)] = (n[VAL(h.diameter_mm)] ?? 0) + 1; return n; };
 // the sketches that draw a size of hole the part has more than once: what is linear in them only places holes
 export function patternSketches(measures, holeCounts) {
@@ -1024,7 +1070,7 @@ async function addHolePatterns(worker, sh, views, measures, hollows, holeCounts,
   for (const m of sizes) {
     if (sketches.has(sketchOf(m.name))) continue;
     const hole = (hollows.holes ?? []).find(h => VAL(h.diameter_mm) === VAL(m.value)), axis = hole?.axis.findIndex(x => Math.abs(x) > 0.99);
-    const view = views.find(v => !v.section && lookAxis(v) === axis); if (!view) continue;
+    const view = views.find(v => !v.section && !v.flat && lookAxis(v) === axis); if (!view) continue;
     const probe = await call(worker, 'drawing_dimension', { ...sh, view: view.name, action: 'probe', max_edges: 1000 }, signal);
     // with the faces of the part known, what is still missing is said by the plan
     const plan = planHolePattern(probe.edges ?? [], m.value, probe.scale); if (!plan) { if (!only) warnings.push('Los barrenos Ø' + VAL(m.value) + ' no están parejos: se quedan sus cotas de posición.'); continue; }
@@ -1083,6 +1129,117 @@ async function addNeeded(worker, sh, firstPlan, replan, viewNames, read, signal)
   }
   return { names, failed, cannot, plan, lines };
 }
+// v3.37 pairs of straight edges flat in the view at that angle (or its supplement, the side the text lands on decides), the closest first (gap: mm on the sheet)
+export function angleOffers(edges, look, value) {
+  const flat = edges.filter(e => e.kind === 'line' && e.start_model_mm && e.end_model_mm && e.start_sheet_mm && e.end_sheet_mm && Math.abs(e.start_model_mm[look] - e.end_model_mm[look]) < 0.01 && Math.hypot(e.end_sheet_mm[0] - e.start_sheet_mm[0], e.end_sheet_mm[1] - e.start_sheet_mm[1]) > 1);
+  const dir = e => Math.atan2(e.end_sheet_mm[1] - e.start_sheet_mm[1], e.end_sheet_mm[0] - e.start_sheet_mm[0]) * 180 / Math.PI;
+  const toSeg = (p, a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy))); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); };
+  const out = [];
+  for (let i = 0; i < flat.length; i++) for (let j = i + 1; j < flat.length; j++) {
+    const a = flat[i], b = flat[j], t = Math.abs(((dir(a) - dir(b)) % 180 + 180) % 180), acute = Math.min(t, 180 - t);
+    if (Math.abs(acute - value) > 0.05 && Math.abs(180 - acute - value) > 0.05) continue;
+    const gap = Math.min(toSeg(a.start_sheet_mm, b.start_sheet_mm, b.end_sheet_mm), toSeg(a.end_sheet_mm, b.start_sheet_mm, b.end_sheet_mm), toSeg(b.start_sheet_mm, a.start_sheet_mm, a.end_sheet_mm), toSeg(b.end_sheet_mm, a.start_sheet_mm, a.end_sheet_mm));
+    if (gap > 1) continue;
+    // the text inside the opening that measures the value, not its supplement: from where the two lines meet, between two pieces of them that are really drawn
+    const da = [a.end_sheet_mm[0] - a.start_sheet_mm[0], a.end_sheet_mm[1] - a.start_sheet_mm[1]], db = [b.end_sheet_mm[0] - b.start_sheet_mm[0], b.end_sheet_mm[1] - b.start_sheet_mm[1]], den = da[0] * db[1] - da[1] * db[0];
+    let position_mm;
+    if (Math.abs(den) > 1e-9) {
+      const s0 = ((b.start_sheet_mm[0] - a.start_sheet_mm[0]) * db[1] - (b.start_sheet_mm[1] - a.start_sheet_mm[1]) * db[0]) / den, P = [a.start_sheet_mm[0] + s0 * da[0], a.start_sheet_mm[1] + s0 * da[1]];
+      const rays = e => [e.start_sheet_mm, e.end_sheet_mm].map(q => { const L = Math.hypot(q[0] - P[0], q[1] - P[1]); return { L, u: [(q[0] - P[0]) / (L || 1), (q[1] - P[1]) / (L || 1)] }; }).filter(r => r.L > 0.5);
+      let pick = null;
+      for (const r1 of rays(a)) for (const r2 of rays(b)) {
+        const open = Math.acos(Math.max(-1, Math.min(1, r1.u[0] * r2.u[0] + r1.u[1] * r2.u[1]))) * 180 / Math.PI;
+        if (Math.abs(open - value) <= 0.05 && (!pick || Math.min(r1.L, r2.L) > pick.L)) pick = { L: Math.min(r1.L, r2.L), bis: [r1.u[0] + r2.u[0], r1.u[1] + r2.u[1]] };
+      }
+      const nb = pick && Math.hypot(pick.bis[0], pick.bis[1]);
+      if (nb > 1e-6) position_mm = [P[0] + pick.bis[0] / nb * 10, P[1] + pick.bis[1] / nb * 10].map(x => Math.round(x * 100) / 100);
+    }
+    const shorter = Math.min(Math.hypot(da[0], da[1]), Math.hypot(db[0], db[1]));
+    out.push({ edges: [a.index, b.index], type: 'angle', expected: value, gap, shorter, ...(position_mm ? { position_mm } : {}) });
+  }
+  // two long edges that really meet (a brace on its leg) before the short corners of a mitre
+  return out.sort((p, q) => (p.gap > 0.6) - (q.gap > 0.6) || q.shorter - p.shorter);
+}
+// v3.37 where the text of a slanted (aligned) dimension goes: the layout only moves horizontal, vertical, round and angle dimensions,
+// so it is placed when made. Along its edge and to one side, where its text covers no other text and the fewest lines of its view
+export function slantedSpot(e, value, edges, dims, sheet) {
+  const A = e.start_sheet_mm, B = e.end_sheet_mm, L = Math.hypot(B[0] - A[0], B[1] - A[1]), u = [(B[0] - A[0]) / L, (B[1] - A[1]) / L], n = [-u[1], u[0]];
+  const h = 3.5, w = String(Number(value).toFixed(2)).length * h * 0.6, a = upright(Math.atan2(u[1], u[0]));
+  const lines = edges.filter(x => x !== e && x.kind === 'line' && x.start_sheet_mm && x.end_sheet_mm).map(x => [...x.start_sheet_mm, ...x.end_sheet_mm]);
+  let best = null;
+  for (const t of [0.5, 0.35, 0.65, 0.2, 0.8]) for (const side of [1, -1]) for (const off of [5, 8, 11, 15, 20, 26, 33]) {
+    const p = [A[0] + u[0] * L * t + n[0] * side * off, A[1] + u[1] * L * t + n[1] * side * off], box = { x: p[0], y: p[1], hw: w / 2 + 0.5, hh: h * 0.6 + 0.3, a };
+    if (corners(box).some(([x, y]) => x < sheet.margin || y < sheet.margin || x > sheet.W - sheet.margin || y > sheet.H - sheet.margin)) continue;
+    if (sheet.title && boxesOverlap(box, rectBox(sheet.title), 1)) continue;
+    const dimLine = [A[0] + n[0] * side * off, A[1] + n[1] * side * off, B[0] + n[0] * side * off, B[1] + n[1] * side * off];
+    const cost = 50 * dims.filter(d => d.box && boxesOverlap(box, d.box, 1)).length + 20 * dims.filter(d => d.box && lineHitsBox(dimLine, d.box, 0.3)).length
+      + 10 * lines.filter(l => lineHitsBox(l, box, 0.3)).length + 15 * dims.reduce((k, d) => k + (d.lines ?? []).filter(l => lineHitsBox(l, box, 0.3)).length, 0)
+      + 50 * [...(sheet.views?.values() ?? [])].filter(v => v.name !== e.view && v.outline_mm && boxesOverlap(box, rectBox(v.outline_mm), 1)).length
+      + 50 * (sheet.notes ?? []).filter(nt => nt.box && boxesOverlap(box, rectBox(nt.box), 1)).length + off * 0.2 + Math.abs(t - 0.5) * 4;
+    if (!best || cost < best.cost) best = { cost, position_mm: p.map(x => Math.round(x * 100) / 100) };
+  }
+  return best?.position_mm ?? null;
+}
+// v3.37 the sizes of a reference drawing that the model does not carry as a dimension: made on the sheet from the edges of the views.
+// One dimension per size, the first that measures right: a round of that diameter or radius, two faces that far apart along an axis of the view,
+// or a slanted edge of that length lying flat in the view
+async function addReferenceValues(worker, sh, values, viewNames, read, signal) {
+  // used: the edges already dimensioned with one size, so a size the sheet shows twice lands on other edges or in another view
+  const made = [], notMade = [], probes = new Map(), used = new Set(), slanted = [], pinned = [], kinds = new Map();
+  const kindOf = t => t === 'diameter' ? 'D' : t === 'radius' ? 'R' : t === 'angle' ? 'A' : 'L';
+  const edgesOf = async name => { if (!probes.has(name)) probes.set(name, (await call(worker, 'drawing_dimension', { ...sh, view: name, action: 'probe', max_edges: 5000 }, signal)).edges ?? []); return probes.get(name); };
+  const dropName = async name => { const g = await call(worker, 'drawing_dim_geometry', sh, signal), ids = g.dimensions.filter(d => d.name === name).map(d => d.id); if (ids.length) await call(worker, 'drawing_dim_apply', { ...sh, deletes: ids }, signal); };
+  for (const value of values.map(VAL)) {
+    const m = await read(), count = n => m.dims.filter(d => d.view === n).length;
+    const views = [...m.views.values()].filter(v => viewNames.includes(v.name) && !v.section).sort((a, b) => count(a.name) - count(b.name));
+    const walls = [[m.W, 0, m.W + 1, m.H], [-1, 0, 0, m.H], [0, -1, m.W, 0], [0, m.H, m.W, m.H + 1], ...(m.title ? [m.title] : [])], offers = [], angles = [];
+    for (const v of views) {
+      const edges = await edgesOf(v.name), look = lookAxis(v), around = [...walls, ...[...m.views.values()].filter(w => w !== v && w.outline_mm).map(w => w.outline_mm)];
+      for (const kind of ['D', 'R']) offers.push(...dimensionsFromEdges({ kind, value }, v, edges).map(o => ({ ...o, view: v.name })));
+      for (const a of [0, 1, 2]) {
+        if (a === look) continue;
+        const at = new Set();
+        for (const e of edges) {
+          if (e.kind === 'line' && e.start_model_mm && e.end_model_mm) { at.add(VAL(e.start_model_mm[a])); at.add(VAL(e.end_model_mm[a])); }
+          else if ((e.kind === 'circle' || e.kind === 'arc') && e.center_model_mm) at.add(VAL(e.center_model_mm[a]));
+        }
+        const us = [...at].sort((p, q) => p - q), lo = us[0], hi = us[us.length - 1], pairs = [];
+        for (let i = 0; i < us.length; i++) for (let j = i + 1; j < us.length; j++) if (Math.abs(us[j] - us[i] - value) <= 0.02) pairs.push([us[i], us[j]]);
+        // the outer faces first: an overall size hangs from them
+        pairs.sort((p, q) => (q.includes(lo) || q.includes(hi)) - (p.includes(lo) || p.includes(hi)));
+        if (pairs.length) offers.push(...dimensionsFromEdges({ kind: 'L', axis: a, pairs: pairs.slice(0, 12), value }, v, edges, around).map(o => ({ ...o, view: v.name })));
+      }
+      for (const e of edges) if (e.kind === 'line' && e.start_model_mm && e.end_model_mm && look !== null && Math.abs(e.start_model_mm[look] - e.end_model_mm[look]) < 0.01 && Math.abs(e.length_mm - value) <= 0.02
+        && e.start_sheet_mm && e.end_sheet_mm && Math.abs(e.start_sheet_mm[0] - e.end_sheet_mm[0]) > 0.05 && Math.abs(e.start_sheet_mm[1] - e.end_sheet_mm[1]) > 0.05) offers.push({ edges: [e.index], type: 'smart', expected: value, view: v.name, edge: { ...e, view: v.name }, spot: () => slantedSpot({ ...e, view: v.name }, value, edges, m.dims, m) });
+      // an angle (a brace at 45°): two straight edges lying flat in the view that meet, after every length has had its turn
+      if (value >= 5 && value < 180 && look !== null) angles.push(...angleOffers(edges, look, value).slice(0, 3).map(o => ({ ...o, view: v.name })));
+    }
+    // of all the views, the longest edges first: the short corners of a mitre are the last choice
+    offers.push(...angles.sort((p, q) => (p.gap > 0.6) - (q.gap > 0.6) || q.shorter - p.shorter).map(({ gap, shorter, ...o }) => o));
+    let done = null;
+    // the angles keep their turn even when there are many lengths to try
+    // v3.38 a size the sheet shows twice is first tried as another kind than the one already made (Ø10 and R10 on a flat pattern, not two Ø10)
+    const had = kinds.get(value) ?? new Set(), fresh0 = offers.filter(o => !used.has(value + '|' + o.view + '|' + [...(o.edges ?? [])].sort((p, q) => p - q).join(',')));
+    const fresh = [...fresh0.filter(o => !had.has(kindOf(o.type))), ...fresh0.filter(o => had.has(kindOf(o.type)))];
+    const turn = [...fresh.filter(o => o.type !== 'angle').slice(0, 12), ...fresh.filter(o => o.type === 'angle').slice(0, 4)];
+    for (const { expected, pair, view, spot, edge, ...add } of turn) {
+      const at = spot?.(); if (at) add.position_mm = at;
+      let r; try { r = await call(worker, 'drawing_dimension', { ...sh, view, action: 'add', ...add }, signal); } catch { continue; }
+      // ...and not one that repeats a dimension already on the sheet (same view, same two points): it would go later as a duplicate
+      if (Math.abs(r.value - expected) <= Math.max(0.02, expected * 0.001) && duplicates((await read()).dims).some(g => g.some(d => d.name === r.name))) { await dropName(r.name); continue; }
+      if (Math.abs(r.value - expected) <= Math.max(0.02, expected * 0.001)) { done = r; kinds.set(value, had.add(kindOf(add.type))); used.add(value + '|' + view + '|' + [...(add.edges ?? [])].sort((p, q) => p - q).join(',')); if (edge) slanted.push({ name: r.name, view, edge }); if (add.type === 'angle') pinned.push(r.name); break; }
+      await dropName(r.name);
+    }
+    // v3.39 a flat pattern: the size may go between two bend lines, or a bend line and an edge (57.6 of the oval bracket)
+    if (!done) for (const v of views.filter(x => x.flat)) {
+      let r; try { r = await call(worker, 'drawing_dimension', { ...sh, view: v.name, action: 'bend_lines', expect: value }, signal); } catch { continue; }
+      if (Math.abs(r.value - value) <= Math.max(0.02, value * 0.001)) { done = r; break; }
+      await dropName(r.name);
+    }
+    if (done) made.push(done.name); else notMade.push(value);
+  }
+  return { made, notMade, slanted, pinned };
+}
 export const addNeededForTest = addNeeded;
 export const candidatesForTest = { linearCandidate, angleCandidate };
 // how a view shows a round: 2 the whole circle, 1 an arc of it, 0 not at all or not known
@@ -1137,7 +1294,7 @@ const AXIS_VIEW = ['right', 'top', 'front'];
 const ROOM_AROUND = 30;
 // a section shows a hole cut along its axis: the view that sees the axis lying straight on the sheet, the largest one
 export function planSection(geo, hollows) {
-  const views = (geo.views ?? []).filter(v => v.outline_mm && !v.section && v.model_type === 1 && lookAxis(v) !== null);
+  const views = (geo.views ?? []).filter(v => v.outline_mm && !v.section && !v.flat && v.model_type === 1 && lookAxis(v) !== null);
   const area = v => (v.outline_mm[2] - v.outline_mm[0]) * (v.outline_mm[3] - v.outline_mm[1]);
   const holes = [...(hollows.holes ?? [])].sort((a, b) => b.diameter_mm - a.diameter_mm);
   for (const h of holes) {
@@ -1154,7 +1311,7 @@ export function planSection(geo, hollows) {
   if (f && views.length) { const v = [...views].sort((a, b) => area(b) - area(a))[0]; return { view: v.name, direction: 'horizontal', ...(f.center_mm ? { through_mm: f.center_mm } : {}), reason: 'vaciado ' + f.name, area: area(v) }; }
   return null;
 }
-function freeSpot(geo, w, h, margin = 8, from = null) {
+export function freeSpot(geo, w, h, margin = 8, from = null) {
   const rects = [...geo.views.filter(v => v.outline_mm).map(v => v.outline_mm), ...(geo.title_block_mm ? [geo.title_block_mm] : [])], [W, H] = geo.sheet_mm;
   let best = null;
   for (let y = H - margin - h / 2; y >= margin + h / 2; y -= 5) for (let x = margin + w / 2; x <= W - margin - w / 2; x += 5) {
@@ -1212,7 +1369,7 @@ export function planSectionPlace(geo, name, parentName, direction, { margin = 8,
 // room for the rows of dimensions: the views over and under the front view move away from it, as far as the sheet allows. Only along
 // the projection, so they stay aligned; the front view and whatever is beside it stay.
 export function planViewGaps(geo, { want = 30, margin = 8 } = {}) {
-  const part = geo.views.filter(v => v.outline_mm && v.model_type === 1 && (v.section || lookAxis(v) !== null));
+  const part = geo.views.filter(v => v.outline_mm && v.model_type === 1 && !v.flat && (v.section || lookAxis(v) !== null));
   const front = part.find(v => !v.section && lookAxis(v) === 2) ?? part[0]; if (!front) return [];
   const f = front.outline_mm, H = geo.sheet_mm[1], title = geo.title_block_mm, moves = [];
   const overlapsX = (a, b) => a[0] < b[2] && a[2] > b[0];
@@ -1271,7 +1428,7 @@ export function planViewGaps(geo, { want = 30, margin = 8 } = {}) {
 // the views of a projection stay in line: what was in line with the front view and no longer is goes back to it. Some follow the front view when it moves and some do not
 export function planRealign(before, after) {
   const was = new Map(before.views.filter(v => v.outline_mm).map(v => [v.name, v.outline_mm]));
-  const part = after.views.filter(v => v.outline_mm && v.model_type === 1 && (v.section || lookAxis(v) !== null));
+  const part = after.views.filter(v => v.outline_mm && v.model_type === 1 && !v.flat && (v.section || lookAxis(v) !== null));
   const front = part.find(v => !v.section && lookAxis(v) === 2) ?? part[0]; if (!front || !was.has(front.name)) return [];
   const mid = (o, k) => (o[k] + o[k + 2]) / 2, f0 = was.get(front.name), f1 = front.outline_mm, out = [];
   for (const v of part) {
@@ -1295,8 +1452,8 @@ export async function organizeDimensions(worker, args, { signal } = {}) {
   const partViews = () => geo.views.filter(v => v.model_type === 1 && v.outline_mm);
   if (!partViews().length) return { skipped: 'La hoja no tiene vistas de una pieza: en ensambles las cotas no se reparten.', ...await superviseDimensions(worker, { ...args, sheet, fix: true }, { signal }) };
   // the three views
-  const added = [], seen = new Set(partViews().filter(v => !v.section).map(lookAxis));
-  for (const ax of [2, 1, 0]) {
+  const added = [], seen = new Set(partViews().filter(v => !v.section && !v.flat).map(lookAxis));
+  for (const ax of (args.views?.length && !args.views.includes('folded') ? [] : [2, 1, 0])) {
     if (seen.has(ax)) continue;
     const base = partViews()[0], made = await call(worker, 'drawing_sheets', { ...doc, action: 'add_view', model_path: base.model, view_orientation: AXIS_VIEW[ax], position_mm: [geo.sheet_mm[0] / 2, geo.sheet_mm[1] / 2], scale: base.scale, display: 'hidden_lines_removed' }, signal);
     await call(worker, 'drawing_views', { ...doc, action: 'set', sheet, view: made.view, scale: base.scale }, signal);
@@ -1326,11 +1483,18 @@ export async function organizeDimensions(worker, args, { signal } = {}) {
     } catch (e) { warnings.push('No se pudo crear el corte: ' + e.message); }
   }
   // where each dimension can live
-  const targets = partViews().filter(v => v.section || lookAxis(v) !== null).map(v => v.name), original = readSheet(geo, args).dims.filter(modelDim);
+  // v3.38 views: only these are dimensioned, the others keep theirs ('flat' = the flat patterns, 'folded' = the other part views).
+  // Without it the flat pattern is left alone: it is its own drawing, dimensioned in a call of its own
+  const only = args.views?.length ? new Set(args.views) : null, picked = v => only.has(v.name) || (only.has('flat') && !!v.flat) || (only.has('folded') && !v.flat && (v.section || lookAxis(v) !== null));
+  const targets = partViews().filter(v => only ? picked(v) : !v.flat && (v.section || lookAxis(v) !== null)).map(v => v.name), original = readSheet(geo, args).dims.filter(modelDim).filter(d => !only || targets.includes(d.view));
+  if (only && !targets.length) throw new Error('Ninguna vista de la hoja coincide con views: ' + [...only].join(', ') + ' (vistas: ' + partViews().map(v => v.name + (v.flat ? ' (desplegada)' : '')).join(', ') + ')');
+  const byRef = !!args.reference_values?.length;
+  if (byRef) { const ids = readSheet(geo, args).dims.filter(d => targets.includes(d.view)).map(d => d.id); if (ids.length) await call(worker, 'drawing_dim_apply', { ...sh, deletes: ids }, signal); geo = await geoNow(); report.dimensions_cleared = ids.length; }
   // what the part needs comes from its faces. With a reference sheet, or several parts on the sheet, the older reduction decides
   const sizes = !args.reference_values?.length && new Set(partViews().map(v => v.model)).size === 1 ? await partSizes(worker, sh, signal) : null;
   // ...and then a radius goes and comes like any other: what is not needed must not stay in every view where it fits
-  const inScope = d => modelDim(d) || (!!sizes && !!d.name && !isSheetDim(d) && !d.hole_callout && d.marked !== false && d.type === 5);
+  // (with a reference sheet too: a radius it does not show, like those of a weldment profile, must not stay)
+  const inScope = d => modelDim(d) || ((!!sizes || byRef) && !!d.name && !isSheetDim(d) && !d.hole_callout && d.marked !== false && d.type === 5);
   const clear = async () => { const m = await read(), ids = m.dims.filter(d => inScope(d) && targets.includes(d.view)).map(d => d.id); if (ids.length) await call(worker, 'drawing_dim_apply', { ...sh, deletes: ids }, signal); };
   const found = [];
   for (const v of targets) { await clear(); await call(worker, 'drawing_dim_insert', { ...sh, views: [v] }, signal); found.push(...(await read()).dims.filter(d => inScope(d) && d.view === v)); }
@@ -1339,7 +1503,7 @@ export async function organizeDimensions(worker, args, { signal } = {}) {
   if (wereThere.length >= 4 && gone.length > wereThere.length / 2) throw new Error('El modelo solo ofrece ' + (wereThere.length - gone.length) + ' de las ' + wereThere.length + ' cotas de la hoja (' + (partViews()[0]?.model ?? 'modelo desconocido') + '). Probablemente el dibujo tomo otra pieza con el mismo nombre de su carpeta. La hoja abierta ya perdio sus cotas: cierrala SIN guardar y revisa la referencia.');
   await clear();
   // a dimension of the old sheet that Insert Model Items does not offer (not marked for drawing) keeps its view
-  const offered = new Set(found.map(d => d.name)), byHand = readSheet(geo, args).dims.filter(d => d.name && !d.hole_callout && !offered.has(d.name) && (sizes ? d.marked === false || (isSheetDim(d) && onThePart(d)) : !isSheetDim(d)));
+  const offered = new Set(found.map(d => d.name)), byHand = readSheet(geo, args).dims.filter(d => d.name && !d.hole_callout && !offered.has(d.name) && (!only || targets.includes(d.view)) && (sizes ?d.marked === false || (isSheetDim(d) && onThePart(d)) : !isSheetDim(d)));
   // made on the sheet and hanging from something that is not the part (the line of a section, a sketch of the view): it says nothing about the part
   if (sizes) { const ids = (await read()).dims.filter(d => isSheetDim(d) && !d.hole_callout && targets.includes(d.view) && !onThePart(d)).map(d => d.id); if (ids.length) await call(worker, 'drawing_dim_apply', { ...sh, deletes: ids }, signal); report.dimensions_not_on_the_part = ids.length; }
   // no reference sheet: the holes of a pattern are said with its pitch and its distance to the contour, drawn here before the plan counts on them
@@ -1350,7 +1514,18 @@ export async function organizeDimensions(worker, args, { signal } = {}) {
   const shapes = await viewShapes(worker, sh, signal), model = readSheet(geo, { ...args, shapes });
   // of two dimensions of one size, the one on a round the sheet shows
   const shown = new Map(measures.map(m => [m.name, Math.max(0, ...m.dims.map(d => roundShown(d, model.views.get(d.view))))]));
-  let plan = sizes ? planNeeded(sizes, measures, model.views, { fixed_names: pattern.names, callouts: calloutValues(model.dims), shown }) : planReduction(measures, { reference_values: args.reference_values, hole_counts: holeCounts, pattern_sketches: pattern.sketches });
+  // v3.37 with a reference sheet, a diameter or radius of something that is not round in any view (the height of a weldment profile shown as Ø120) does not stay: the size is made again from the edges
+  let notRound = [];
+  if (byRef) {
+    const rounds = [];
+    for (const v of targets) for (const e of (await call(worker, 'drawing_dimension', { ...sh, view: v, action: 'probe', max_edges: 5000 }, signal)).edges ?? []) if ((e.kind === 'circle' || e.kind === 'arc') && e.diameter_mm) rounds.push(e.diameter_mm);
+    // (a linear one doubled about a centreline of a sketch also says Ø)
+    notRound = measures.filter(m => ((m.cls === 'D' || m.dims.some(d => /<MOD-DIAM>/.test(d.text ?? ''))) && !rounds.some(x => near(x, m.value, 0.02))) || (m.cls === 'R' && !rounds.some(x => near(x, 2 * m.value, 0.02))));
+    // ...nor one that is not drawn in any view (no lines and no text, like a sketch of a weldment profile): it would count as shown and the sheet would miss it
+    for (const m of measures) if (!notRound.includes(m) && m.dims.every(d => !d.lines?.length && !String(d.text ?? '').trim())) notRound.push(m);
+  }
+  let plan = sizes ? planNeeded(sizes, measures, model.views, { fixed_names: pattern.names, callouts: calloutValues(model.dims), shown }) : planReduction(measures.filter(m => !notRound.includes(m)), { reference_values: args.reference_values, hole_counts: holeCounts, pattern_sketches: pattern.sketches });
+  for (const m of notRound) plan.dropped.push({ dimension: m.name, value: m.value, why: 'Ø o R de algo que no es redondo en ninguna vista: se hace de nuevo desde las aristas' });
   // what the part needs and no dimension says: on the sheet before the model dimensions are shared out, which depends on it
   let cannotMake = new Set();
   if (sizes && plan.missing.length) {
@@ -1383,9 +1558,15 @@ export async function organizeDimensions(worker, args, { signal } = {}) {
       if (e) { const made = await call(worker, 'drawing_dimension', { ...sh, view, action: 'add', edges: [e.index], type }, signal); k.name = made.name; final = await read(); }
     } catch (e) { warnings.push('Cota ' + k.name + ': ' + e.message); }
   }
+  const slantedMade = [], pinnedNames = [];
+  if (byRef && plan.reference_not_found.length) {
+    const r = await addReferenceValues(worker, sh, plan.reference_not_found, targets, read, signal);
+    pattern.names.push(...r.made); slantedMade.push(...r.slanted); pinnedNames.push(...r.pinned); report.reference_made_on_the_sheet = r.made.length; plan.reference_not_found = r.notMade; final = await read();
+  }
   const texts = [];
   // those not marked for drawing keep the colour SolidWorks gives them, blue on the PDF
-  for (const k of plan.kept) { const d = final.dims.find(x => x.name === k.name); if (d && (k.prefix || k.suffix || d.marked === false || d.type === 5)) texts.push({ id: d.id, black: true, ...(k.prefix ? { prefix: k.prefix } : {}), ...(k.suffix ? { suffix: k.suffix } : {}) }); }
+  // v3.39 with a reference sheet a kept dimension loses the TYP an earlier run gave it (the reference never shows TYP)
+  for (const k of plan.kept) { const d = final.dims.find(x => x.name === k.name), clear = byRef && !k.suffix; if (d && (k.prefix || k.suffix || clear || d.marked === false || d.type === 5)) texts.push({ id: d.id, black: true, ...(k.prefix ? { prefix: k.prefix } : {}), ...(k.suffix ? { suffix: k.suffix } : clear ? { suffix: '' } : {}) }); }
   for (const d of final.dims) if (pattern.names.includes(d.name) && !texts.some(t => t.id === d.id && t.black)) texts.push({ id: d.id, black: true });
   // a diameter where it is seen as a circle takes a leader: its two extension lines would only cross what is around it. And every leader stops at its arc: going on it would cross what is inside
   const shaped = readSheet(await geoNow(), { ...args, shapes });
@@ -1394,11 +1575,19 @@ export async function organizeDimensions(worker, args, { signal } = {}) {
     if (seenRound(d, shaped.views.get(d.view)) || (d.type === 6 && d.rad && !d.hole_callout && d.lines.length > 1)) textOf(d).as_leader = true;
     else if (d.type === 5 && d.rad && !d.hole_callout && d.lines.length > 1) textOf(d).open_leader = true;
   }
-  if (texts.length) await call(worker, 'drawing_dim_apply', { ...sh, texts }, signal);
+  // v3.41 (the user, 3-dic) with a reference sheet too, a round or a chamfer the part has more than once says how many: 4 X R10, 8 X R5, 4 X Ø8, 2 X 1 X 45°
+  const countGone = [];
+  if (byRef) {
+    const c = countTexts(shaped.dims.filter(d => targets.includes(d.view)), roundCounts(await partSizes(worker, sh, signal)), hollows.chamfers ?? [], texts);
+    for (const x of c.texts) Object.assign(textOf({ id: x.id }), x);
+    countGone.push(...c.deletes); if (c.said.length) report.counts = c.said;
+  }
+  if (texts.length || countGone.length) await call(worker, 'drawing_dim_apply', { ...sh, texts, ...(countGone.length ? { deletes: countGone } : {}) }, signal);
   const lost = plan.kept.filter(k => !final.dims.some(d => d.name === k.name)).map(k => k.name);
   if (lost.length) warnings.push('No se pudieron volver a poner estas cotas: ' + lost.join(', ') + '. Acótalas con sw_drawing_dimension.');
   if (plan.reference_not_found.length) warnings.push('Medidas del plano de referencia que el modelo no tiene como cota: ' + plan.reference_not_found.join(', ') + '.');
-  const spreadFrom = await geoNow(), gaps = planViewGaps(spreadFrom);
+  // v3.38 only a call that dimensions folded views spreads them: one for the flat pattern alone leaves them where they are
+  const spreadFrom = await geoNow(), gaps = spreadFrom.views.some(v => targets.includes(v.name) && !v.flat) ? planViewGaps(spreadFrom) : [];
   if (gaps.length) {
     await call(worker, 'drawing_dim_apply', { ...sh, view_moves: gaps }, signal);
     const realign = planRealign(spreadFrom, await geoNow());
@@ -1409,7 +1598,7 @@ export async function organizeDimensions(worker, args, { signal } = {}) {
   }
   // an angle with a ray in the air: the new one on its line first, and only if the sheet reads the same value the old one goes. With the views already in their places: a line widens the frame of its view
   const angled = readSheet(await geoNow(), { ...args, shapes });
-  for (const d of angled.dims.filter(x => x.ang && x.name && targets.includes(x.view))) {
+  for (const d of angled.dims.filter(x => x.ang && x.name && targets.includes(x.view) && !(byRef && pattern.names.includes(x.name)))) {
     try {
       const plan2 = planAngleGuide(d, angled.views.get(d.view), (await call(worker, 'drawing_dimension', { ...sh, view: d.view, action: 'probe', max_edges: 2000 }, signal)).edges ?? []);
       if (!plan2) continue;
@@ -1421,13 +1610,25 @@ export async function organizeDimensions(worker, args, { signal } = {}) {
       report.angles_on_a_line = (report.angles_on_a_line ?? 0) + 1;
     } catch (e) { warnings.push('Ángulo ' + d.name + ': ' + e.message); }
   }
-  const checkArgs = fix => ({ ...doc, sheet, fix, shapes, keep_out_mm: keepOut(), ...(args.margin_mm !== undefined ? { margin_mm: args.margin_mm } : {}), ...(args.title_block_mm ? { title_block_mm: args.title_block_mm } : {}) });
+  const checkArgs = fix => ({ ...doc, sheet, fix, shapes, keep_out_mm: keepOut(), pinned_names: pinnedNames, ...(args.margin_mm !== undefined ? { margin_mm: args.margin_mm } : {}), ...(args.title_block_mm ? { title_block_mm: args.title_block_mm } : {}) });
   await superviseDimensions(worker, checkArgs(true), { signal });
-  const readAll = async () => readSheet(await geoNow(), { ...args, shapes, keep_out_mm: keepOut() });
+  const readAll = async () => readSheet(await geoNow(), { ...args, shapes, keep_out_mm: keepOut(), pinned_names: pinnedNames });
   // last, with the rows of dimensions in place: it only takes what is free, so the check stays true
   const leaders = planLeaders(await readAll());
   if (leaders.length) await call(worker, 'drawing_dim_apply', { ...sh, moves: leaders }, signal);
   report.text_nudges = await nudgeTexts(worker, sh, readAll, signal);
+  // v3.37 the slanted ones were placed when made, before the rest moved: once more, now that every other dimension is where it stays (the views may have moved: the edge is found again by its model points)
+  if (slantedMade.length) {
+    let moved = 0;
+    for (const s of slantedMade) {
+      const m = await readAll(), d = m.dims.find(x => x.name === s.name); if (!d) continue;
+      const edges = (await call(worker, 'drawing_dimension', { ...sh, view: s.view, action: 'probe', max_edges: 5000 }, signal)).edges ?? [];
+      const same = (p, q) => p && q && p.every((x, i) => Math.abs(x - q[i]) < 0.01), e = edges.find(x => x.kind === 'line' && ((same(x.start_model_mm, s.edge.start_model_mm) && same(x.end_model_mm, s.edge.end_model_mm)) || (same(x.start_model_mm, s.edge.end_model_mm) && same(x.end_model_mm, s.edge.start_model_mm))));
+      const at = e && slantedSpot({ ...e, view: s.view }, d.value, edges, m.dims.filter(x => x.id !== d.id), m);
+      if (at && Math.hypot(at[0] - d.pos[0], at[1] - d.pos[1]) > 0.5) { await call(worker, 'drawing_dim_apply', { ...sh, moves: [{ id: d.id, pos: at }] }, signal); moved++; }
+    }
+    report.slanted_placed_again = moved;
+  }
   // the hatching of a section, cut around the dimensions that were on it when they were inserted, is drawn whole again
   if ((await geoNow()).views.some(v => v.section)) await call(worker, 'drawing_dim_apply', { ...sh, rebuild: true }, signal);
   // what is said about the sheet is what it has now, not what it had before the last touches

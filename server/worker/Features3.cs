@@ -32,10 +32,11 @@ partial class Worker {
  static string HoleAxisProblem(IFeature f,double[] p,double[] n){
   if(n==null)return "Hole start face is not planar or could not be read; the hole axis cannot be verified";
   double x=p[0]/1000,y=p[1]/1000,z=p[2]/1000;int cyl=0;
-  foreach(object o in (object[])f.GetFaces()??new object[0]){var s=(ISurface)((IFace2)o).GetSurface();if(!s.IsCylinder())continue;var c=(double[])s.CylinderParams;cyl++;
+  // v3.45 a countersink deeper than the sheet (M8 Ø17.3 x 90° in 1.5 mm sheet metal) leaves only its cone: its axis is checked the same way
+  foreach(object o in (object[])f.GetFaces()??new object[0]){var s=(ISurface)((IFace2)o).GetSurface();double[] c;if(s.IsCylinder())c=(double[])s.CylinderParams;else if(s.IsCone())c=(double[])s.ConeParams;else continue;cyl++;
    double dot=Math.Abs(c[3]*n[0]+c[4]*n[1]+c[5]*n[2]),dx=x-c[0],dy=y-c[1],dz=z-c[2],t=dx*c[3]+dy*c[4]+dz*c[5],off=Math.Sqrt(Math.Max(0,dx*dx+dy*dy+dz*dz-t*t));
    if(dot<0.9999||off>1e-5)return "Hole went in tilted or away from point_mm (axis to face normal cos "+Math.Round(dot,4)+", axis "+Math.Round(off*1000,3)+" mm from the point)";}
-  return cyl==0?"The hole has no cylindrical face to verify its axis":null;
+  return cyl==0?"The hole has no cylindrical or conical face to verify its axis":null;
  }
  // type -> [GenericHoleType, ISO fastener table]
  static readonly Dictionary<string,int[]> HoleKinds=new Dictionary<string,int[]>{

@@ -212,8 +212,97 @@ test('drawing views require a target and a change for set', () => {
   assert.equal(dv({document_id:'a',action:'set',sheet:'01',view:'V1',display:'shaded'}),true);
   assert.equal(dv({document_id:'a',action:'set',sheet:'01',view:'V1',display:'color'}),false);
   assert.match(argumentError('drawing_views',{document_id:'a',action:'set',display:'shaded'}),/sheet and view/);
-  assert.match(argumentError('drawing_views',{document_id:'a',action:'set',sheet:'01',view:'V1'}),/scale, display or center_mm/);
+  assert.match(argumentError('drawing_views',{document_id:'a',action:'set',sheet:'01',view:'V1'}),/scale, display, center_mm or rotate_deg/);
   assert.equal(argumentError('drawing_views',{document_id:'a',action:'fix_sheet_scale'}),null);
+  // v3.38: rotate_deg alone is a change (a tall flat pattern turned to landscape)
+  assert.equal(dv({document_id:'a',action:'set',sheet:'01',view:'V1',rotate_deg:90}),true);
+  assert.equal(argumentError('drawing_views',{document_id:'a',action:'set',sheet:'01',view:'V1',rotate_deg:90}),null);
+  assert.equal(dv({document_id:'a',action:'set',sheet:'01',view:'V1',rotate_deg:400}),false);
+});
+
+test('v3.38: drawing_sheets bend_table options', () => {
+  const ds=validate.get('sw_drawing_sheets');
+  const ok={document_id:'d',action:'bend_table',sheet:'S',view:'Vista de dibujo5',position_mm:[140,95],text_height_mm:2.5,replace:true,keep_fixed_face:false,bend_notes:true};
+  assert.equal(ds(ok),true);
+  assert.equal(argumentError('drawing_sheets',ok),null);
+  assert.equal(ds({...ok,replace:'yes'}),false);
+  assert.equal(ds({...ok,bend_notes:1}),false);
+  assert.equal(ds({...ok,text_height_mm:20}),false);
+});
+
+test('v3.39: drawing_sheets bend_notes shows or hides the bend notes of a flat view', () => {
+  const ds=validate.get('sw_drawing_sheets');
+  const ok={document_id:'d',action:'bend_notes',sheet:'S',view:'Vista de dibujo5',show:false};
+  assert.equal(ds(ok),true);
+  assert.equal(argumentError('drawing_sheets',ok),null);
+  assert.notEqual(argumentError('drawing_sheets',{document_id:'d',action:'bend_notes'}),null);
+  assert.equal(ds({...ok,show:'no'}),false);
+});
+test('v3.43: sheet_metal bend_order lists, sets or reverses the bend order', () => {
+  const sm=validate.get('sw_sheet_metal');
+  assert.equal(sm({document_id:'d',action:'bend_order'}),true);
+  assert.equal(sm({document_id:'d',action:'bend_order',reverse:true}),true);
+  assert.equal(sm({document_id:'d',action:'bend_order',order:{'Pliegue base1':4}}),true);
+  assert.equal(sm({document_id:'d',action:'bend_order',order:{'Pliegue base1':0}}),false);
+  assert.equal(sm({document_id:'d',action:'bend_order',reverse:'si'}),false);
+});
+test('v3.43: drawing_sheets bend_tags flips and renumbers the bend tags of a flat view', () => {
+  const ds=validate.get('sw_drawing_sheets');
+  const ok={document_id:'d',action:'bend_tags',sheet:'S',view:'Vista de dibujo5',flip:true,rename:{'1':'4','2':'3'}};
+  assert.equal(ds(ok),true);
+  assert.equal(argumentError('drawing_sheets',ok),null);
+  assert.equal(ds({document_id:'d',action:'bend_tags',view:'V'}),true);
+  assert.notEqual(argumentError('drawing_sheets',{document_id:'d',action:'bend_tags'}),null);
+  assert.equal(ds({...ok,rename:{'1':'0'}}),false);
+  assert.equal(ds({...ok,rename:{}}),false);
+});
+
+test('v3.33: sketch point entity, loft start/end lengths, fill with sketches, narrow edge flange', () => {
+  const prop=(op,k)=>tools.find(t=>t.operation===op).inputSchema.properties[k];
+  const cs=validate.get('sw_create_sketch');
+  assert.equal(cs({document_id:'p',plane_index:0,entities:[{kind:'point',point_mm:[0,50]}]}),true);
+  assert.equal(cs({document_id:'p',plane_index:0,entities:[{kind:'point'}]}),false);
+  for(const k of ['start_length','end_length']){assert.ok(prop('loft',k),k);assert.equal(prop('loft',k).exclusiveMinimum,0);assert.equal(prop('loft',k).maximum,10);}
+  const lo=validate.get('sw_loft');
+  assert.equal(lo({document_id:'p',profiles:['Croquis1','Croquis2'],start_length:0.42,end_length:1}),true);
+  assert.equal(lo({document_id:'p',profiles:['Croquis1','Croquis2'],start_length:0}),false);
+  assert.equal(lo({document_id:'p',profiles:['Croquis1','Croquis2'],end_length:11}),false);
+  assert.ok(prop('surface','profiles'));
+  assert.ok(prop('sheet_metal','width_mm'));assert.ok(prop('sheet_metal','offset_mm'));
+});
+test('v3.42-v3.52: drawing and sheet metal options of the exercise drawings', () => {
+  const prop=(op,k)=>tools.find(t=>t.operation===op).inputSchema.properties[k];
+  const ds=validate.get('sw_drawing_sheets');
+  const rm={document_id:'d',action:'replace_model',sheet:'S',model_path:'C:\\piezas\\Soporte.SLDPRT'};
+  assert.equal(ds(rm),true);
+  assert.equal(argumentError('drawing_sheets',rm),null);
+  assert.notEqual(argumentError('drawing_sheets',{document_id:'d',action:'replace_model',sheet:'S'}),null);
+  assert.ok(prop('drawing_sheets','note_height_mm'));assert.ok(prop('drawing_sheets','named_view'));
+  assert.notEqual(argumentError('drawing_views',{document_id:'d',action:'auxiliary'}),null);
+  assert.ok(prop('sheet_metal','fixed_face_point_mm'));
+  assert.ok(prop('open_project','adopt_open'));
+  assert.ok(/leader_note/.test(tools.find(t=>t.operation==='drawing_dimension').description));
+});
+
+test('v3.39: sheet_metal forming_tool (louver of the Design Library)', () => {
+  const smv=validate.get('sw_sheet_metal');
+  const ok={document_id:'p',action:'forming_tool',tool:'louver',face_point_mm:[10,20,0],rotate_deg:90,flip:false};
+  assert.equal(smv(ok),true);
+  assert.equal(smv({...ok,config:'Default'}),true);
+  assert.equal(smv({...ok,face_point_mm:[10,20]}),false);
+  assert.equal(smv({...ok,tool:''}),false);
+  assert.equal(smv({...ok,rotate_deg:720}),false);
+});
+
+test('v3.39: sheet_metal params (thickness, radius, K factor, own values, side of the sheet)', () => {
+  const smv=validate.get('sw_sheet_metal');
+  const ok={document_id:'p',action:'params',bend_radius_mm:1.6};
+  assert.equal(smv(ok),true);
+  assert.equal(argumentError('sheet_metal',ok),null);
+  assert.equal(smv({...ok,thickness_mm:2,k_factor:0.44,use_default:true,reverse_thickness:true}),true);
+  assert.equal(smv({...ok,use_default:'yes'}),false);
+  assert.equal(smv({...ok,reverse_thickness:1}),false);
+  assert.equal(smv({document_id:'p',action:'flat_size'}),true);
 });
 
 test('feature tools validate axis and plane choices', () => {
@@ -359,7 +448,11 @@ test('v2.0: sheet_metal, hole callouts and new export formats validate', () => {
   assert.equal(sm({document_id:'d',action:'base_flange',sketch:'Croquis1',thickness_mm:2}), true);
   assert.equal(sm({document_id:'d',action:'base_flange',sketch:'Croquis1',thickness_mm:2,k_factor:1}), false);
   assert.equal(sm({document_id:'d',action:'edge_flange',edge_point_mm:[10,0,0],length_mm:20,position:'material_inside'}), true);
-  assert.equal(sm({document_id:'d',action:'fold'}), false);
+  assert.equal(sm({document_id:'d',action:'twist'}), false);
+  assert.match(argumentError('sheet_metal',{document_id:'d',action:'unfold'}), /fixed_point_mm/);
+  assert.match(argumentError('sheet_metal',{document_id:'d',action:'fold'}), /fixed_point_mm/);
+  assert.equal(argumentError('sheet_metal',{document_id:'d',action:'unfold',fixed_point_mm:[0,32,0]}), null);
+  assert.equal(argumentError('sheet_metal',{document_id:'d',action:'flat_size'}), null);
   assert.equal(sm({document_id:'d',action:'export_flat',name:'placa.dxf'}), true);
   assert.equal(sm({document_id:'d',action:'export_flat',name:'placa.step'}), false);
   assert.match(argumentError('sheet_metal',{document_id:'d',action:'edge_flange'}), /edge_point_mm, length_mm/);
@@ -1957,6 +2050,19 @@ test('v3.15 organize: a count is written only for real holes, with its diameter 
   assert.deepEqual(p.kept.map(k => [k.name, k.prefix ?? null, k.suffix ?? null]), [['d1', '10 X <MOD-DIAM>', null], ['s1', null, ' TYP'], ['r1', null, ' TYP']]);
   const l = v => ({ name: 'L' + v, value: v, cls: 'L', dims: [] }), q = planReduction([l(30), l(50), l(70)], { reference_values: [30, 70, 90] });
   assert.deepEqual(q.kept.map(k => k.value), [30, 70]); assert.deepEqual(q.reference_not_found, [90]);
+  // v3.37 as many dimensions of one size as the reference shows: extra ones go, missing ones are asked for once each
+  const n = (name, v) => ({ name, value: v, cls: 'L', dims: [] }), c = planReduction([n('a', 80), n('b', 80), n('c', 80), n('d', 20)], { reference_values: [80, 80, 20, 20, 7] });
+  assert.deepEqual(c.kept.map(k => k.name), ['a', 'b', 'd']); assert.deepEqual(c.reference_not_found, [20, 7]);
+  // ...and an angle of the reference: two straight edges of the view that meet at it
+  const { angleOffers } = await import('./dims_layout.mjs');
+  const E = (index, a, b) => ({ index, kind: 'line', start_model_mm: [a[0], a[1], 0], end_model_mm: [b[0], b[1], 0], start_sheet_mm: a, end_sheet_mm: b });
+  const lines = [E(0, [0, 0], [0, 100]), E(1, [0, 50], [40, 90]), E(2, [200, 0], [240, 40])];
+  assert.deepEqual(angleOffers(lines, 2, 45).map(o => o.edges), [[0, 1]]); assert.deepEqual(angleOffers(lines, 2, 30), []);
+  // ...and a slanted one (a brace of an X) beside its edge, its text off the other brace
+  const { slantedSpot, lineHitsBox } = await import('./dims_layout.mjs');
+  const brace = { index: 0, kind: 'line', start_sheet_mm: [100, 50], end_sheet_mm: [150, 100] }, other = { index: 1, kind: 'line', start_sheet_mm: [100, 100], end_sheet_mm: [150, 50] };
+  const at = slantedSpot(brace, 1155.455, [brace, other], [], { W: 280, H: 216, margin: 8, title: [143, 0, 280, 37] });
+  assert.ok(at); assert.equal(lineHitsBox([100, 100, 150, 50], { x: at[0], y: at[1], hw: 7.6, hh: 2.4, a: Math.PI / 4 }, 0), false);
 });
 test('v3.15 organize: a pattern of holes is its pitch and its distance to the contour, not one position per hole', async () => {
   const { planReduction, planHolePattern, patternSketches } = await import('./dims_layout.mjs');
@@ -1985,6 +2091,15 @@ test('v3.15 organize: a pattern of holes is its pitch and its distance to the co
   // the overall size drawn in the same sketch is not a position
   const q = planReduction([D('D1@S@P', 5), L('D2@S@P', 90), L('D3@S@P', 15)], { hole_counts: { 5: 3 }, pattern_sketches: new Map([['S', [90]]]) });
   assert.deepEqual(q.kept.map(k => k.name), ['D1@S@P', 'D2@S@P']);
+});
+test('v3.32 sheet-metal gusset, middle radius of a variable fillet and clean_view: schemas', () => {
+  const ok = (n, a) => assert.equal(validate.get(n)(a), true, n + ' ' + JSON.stringify(a)), no = (n, a) => assert.equal(validate.get(n)(a), false, n + ' ' + JSON.stringify(a));
+  ok('sw_sheet_metal', { document_id: 'x', action: 'gusset', face_points_mm: [[0, 0, 0], [1, 1, 0]], indent_depth_mm: 3, width_mm: 4, gusset_type: 'rounded' });
+  no('sw_sheet_metal', { document_id: 'x', action: 'gusset', face_points_mm: [[0, 0, 0]], indent_depth_mm: 3, width_mm: 4 });
+  assert.match(argumentError('sheet_metal', { document_id: 'x', action: 'gusset', width_mm: 4 }), /face_points_mm, indent_depth_mm/);
+  ok('sw_fillet', { document_id: 'x', end_radii_mm: [7, 7], mid_radius_mm: 15, edge_points_mm: [[0, 0, 0]] }); no('sw_fillet', { document_id: 'x', end_radii_mm: [7, 7], mid_radius_mm: 0 });
+  assert.match(argumentError('fillet', { document_id: 'x', radius_mm: 1, mid_radius_mm: 2, edge_points_mm: [[0, 0, 0]] }), /needs end_radii_mm/);
+  ok('sw_save', { document_id: 'x', clean_view: true });
 });
 test('v3.16 advanced modeling: schemas of guides, orientation, variable fillet, multi-thickness shell and the new tools', () => {
   const ok = (n, a) => assert.equal(validate.get(n)(a), true, n + ' ' + JSON.stringify(a)), no = (n, a) => assert.equal(validate.get(n)(a), false, n + ' ' + JSON.stringify(a));
@@ -2293,7 +2408,8 @@ test('v3.17 needed: a 45 degree chamfer is one dimension for all; ribs are said 
   const sizes = { planes: block([0, 100], [0, 50], [0, 20]), slanted: [face(s, s, [98, 48, 0, 100, 50, 20]), face(-s, s, [0, 48, 0, 2, 50, 20]), face(s, -s, [98, 0, 0, 100, 2, 20]), face(-s, -s, [0, 0, 0, 2, 2, 20])] };
   const plan = planNeeded(sizes, [LIN('x', 0, 0, 100), LIN('y', 1, 0, 50), LIN('z', 2, 0, 20), LIN('ch', 0, 98, 100), LIN('ch2', 1, 48, 50)], VIEWS3);
   assert.deepEqual(namesOf(plan), ['ch', 'x', 'y', 'z']);
-  assert.equal(plan.kept.find(k => k.name === 'ch').suffix, ' X 45° TYP');
+  assert.equal(plan.kept.find(k => k.name === 'ch').suffix, ' X 45°');
+  assert.equal(plan.kept.find(k => k.name === 'ch').prefix, '4 X ', 'v3.41 four chamfers say how many');
   assert.equal(plan.report.sufficient, true);
   // three ribs: the middle one sits on the middle, their width says it all. Four: the gap between them has to be said once too
   const ribs = { planes: [...PLANES(0, [0, 5, 25, 30, 50, 55]), ...PLANES(1, [0, 50]), ...PLANES(2, [0, 20])] };
@@ -2469,7 +2585,8 @@ test('v3.17 needed: teeth around a centre: one tooth says them all, also when so
   const square = { planes: block([0, 100], [0, 100], [0, 20]), slanted: [cut(s, s, [98, 98, 0, 100, 100, 20]), cut(-s, s, [0, 98, 0, 2, 100, 20]), cut(s, -s, [98, 0, 0, 100, 2, 20]), cut(-s, -s, [0, 0, 0, 2, 2, 20])] };
   const sq = planNeeded(square, [LIN('x', 0, 0, 100), LIN('z', 2, 0, 20), LIN('ch', 0, 98, 100)], VIEWS3);
   assert.deepEqual(namesOf(sq), ['ch', 'x', 'z']);
-  assert.equal(sq.kept.find(k => k.name === 'ch').suffix, ' X 45° TYP');
+  assert.equal(sq.kept.find(k => k.name === 'ch').suffix, ' X 45°');
+  assert.equal(sq.kept.find(k => k.name === 'ch').prefix, '4 X ');
 });
 test('v3.17 needed: faces that only look alike, or holes of a ring, are not a pattern; arms of arcs are', async () => {
   const { planNeeded, findPolar } = await import('./dims_needed.mjs');
@@ -2481,7 +2598,7 @@ test('v3.17 needed: faces that only look alike, or holes of a ring, are not a pa
   const star = { planes: PLANES(2, [0, 10], 900), rounds: [hole(0, 0, 10, 0, 10), ...[0, 1, 2, 3, 4, 5, 6, 7].map(arm)], slanted: [] };
   const plan = planNeeded(star, [ROUND('d', 'D', 20), ROUND('r', 'R', 4), LIN('g', 2, 0, 10)], VIEWS3);
   assert.equal(plan.report.repeated_around.length, 1);
-  assert.equal(plan.kept.find(k => k.name === 'r').suffix, ' TYP', 'eight of them');
+  assert.equal(plan.kept.find(k => k.name === 'r').prefix, '8 X R', 'v3.41 eight of them, said with the count');
   assert.ok(plan.missing.filter(m => m.kind === 'L').length <= 2, JSON.stringify(plan.missing));
 });
 test('v3.17 needed: the two flanks of a tooth are turned copies of themselves, not of each other', async () => {
@@ -2957,4 +3074,349 @@ test('v3.25 tree_folder and face colors; v3.26 split line by intersection, hide 
   ok('sw_surface', { document_id: 'x', action: 'hide', body_points_mm: [[7900, -900, 0]] });
   ok('sw_surface', { document_id: 'x', action: 'show', body_points_mm: [[7900, -900, 0], [8357, -900, 0]] });
   no('sw_surface', { document_id: 'x', action: 'hide' });
+});
+
+// v3.27 (cohete C1): assembly_batch with auto_expect, coordinate_system "origin"
+const coheteFlipPlan = name => ({ ir: 'assembly-ir/1', name, auto_expect: true,
+  components: [{ id: 'T', file: 'base.SLDPRT', fixed: true }, { id: 'A1', file: 'eje.SLDPRT', position_mm: [860, 0, 0] }],
+  mates: [{ name: 'A1 a 860', type: 'distance', align: 'aligned', distance_mm: 860, entities: [{ component: 'A1', plane: 'Vista lateral' }, { component: 'T', plane: 'Vista lateral' }] }], expect: {} });
+const listOne = (extra = {}) => a => a.action === 'list' ? { ok: true, result: { mate_count: 1, errors: 0, warnings: 0, suppressed: 0, ...extra } } : undefined;
+test('v3.27: assembly_build batch con auto_expect acepta el mate volteado y lo reporta (no revierte todo)', async () => {
+  const f = await assemblyFixture();
+  const { worker, calls } = assemblyWorker({
+    assembly_batch: a => ({ ok: true, result: { components: a.components.map((c, i) => ({ id: c.id, component: `real-${i + 1}` })), names: {}, failures: [],
+      mates: a.mates.map((m, i) => ({ index: i, name: m.name, mate: 'Distancia' + (i + 1), error_code: 0, is_warning: false, moved_components: [{ component: 'real-2', origin_mm: [860, 0, 0] }], flipped_for_expect: true, first_try_origin_mm: [-860, 0, 0], ms: 5 })),
+      timings_ms: { components: 1, mates: 1, preflight: 0, find_ms: [] } } }),
+    mates: listOne(),
+  });
+  const r = await assemblyBuild({ action: 'build', plan: coheteFlipPlan('flip-batch'), parts_dir: f.parts_dir }, { worker, root: f.root });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const sent = calls.find(c => c.op === 'assembly_batch').a.mates[0];
+  assert.deepEqual(sent.expect, { component: 'A1', origin_mm: [860, 0, 0], tolerance_mm: 1 }, 'auto_expect puso expect en la pieza que se mueve');
+  assert.equal(sent.flip, false);
+  assert.equal(r.moved_components[0].flipped_for_expect, true);
+  assert.deepEqual(r.moved_components[0].first_try_origin_mm, [-860, 0, 0]);
+  assert.ok(r.warnings.some(w => /A1 a 860: se volteó \(flip\).*\[-860, 0, 0\]/.test(w)), JSON.stringify(r.warnings));
+});
+test('v3.27: sin batch el resultado envuelto de add_mate (flipped_for_expect) se desenvuelve, tambien para suprimir', async () => {
+  const f = await assemblyFixture(), suppressedNames = [];
+  const { worker } = assemblyWorker({
+    add_mate: () => ({ ok: true, result: { flipped_for_expect: true, first_try_origin_mm: [-860, 0, 0], mate_result: { mate: 'Distancia1', error_code: 0, is_warning: false, moved_components: [{ component: 'real-2', origin_mm: [860, 0, 0] }] } } }),
+    mates: a => { if (a.action === 'suppress') { suppressedNames.push(...a.names); return { ok: true, result: {} }; } return listOne({ suppressed: 1 })(a); },
+  });
+  const plan = coheteFlipPlan('flip-single'); plan.mates[0].suppressed = true;
+  const r = await assemblyBuild({ action: 'build', batch: false, plan, parts_dir: f.parts_dir }, { worker, root: f.root });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(suppressedNames, ['Distancia1'], 'el nombre sale de mate_result');
+  assert.deepEqual(r.moved_components[0].moved_components, [{ component: 'real-2', origin_mm: [860, 0, 0] }]);
+  assert.equal(r.moved_components[0].flipped_for_expect, true);
+  assert.ok(r.warnings.some(w => /se volteó/.test(w)));
+  // a mate that did not need the flip reports nothing extra
+  const g = await assemblyFixture(), plain = assemblyWorker();
+  const r2 = await assemblyBuild({ action: 'build', batch: false, plan: assemblyPlan(), parts_dir: g.parts_dir }, { worker: plain.worker, root: g.root });
+  assert.equal(r2.moved_components[0].flipped_for_expect, undefined);
+});
+test('v3.27: expect.com coordinate_system "origin" es el origen del modelo (check y build)', async () => {
+  const plan = assemblyPlan(); delete plan.coordinate_systems;
+  plan.expect = { mass: { value: 100, units: 'g' }, com: [{ coordinate_system: 'origin', value: [1, 2, 3], length_units: 'mm' }] };
+  assert.deepEqual(checkAssemblyPlan(plan).errors, []);
+  const bad = assemblyPlan(); bad.expect = { com: [{ coordinate_system: 'origen', value: [0, 0, 0], length_units: 'mm' }] };
+  const e = checkAssemblyPlan(bad).errors.join(';');
+  assert.match(e, /coordinate_system desconocido origen: usa "origin".*declarados: Origen del plano/);
+  const none = assemblyPlan(); delete none.coordinate_systems; none.expect = { com: [{ coordinate_system: 'Sistema1', value: [0, 0, 0], length_units: 'mm' }] };
+  assert.match(checkAssemblyPlan(none).errors.join(';'), /no hay coordinate_systems en el plan/);
+  // a system really named "origin" wins over the alias
+  const named = assemblyPlan(); named.coordinate_systems[0].name = 'origin'; named.expect = { com: [{ coordinate_system: 'origin', value: [1, 2, 3], length_units: 'mm' }] };
+  assert.deepEqual(checkAssemblyPlan(named).errors, []);
+  const f = await assemblyFixture(), { worker, calls } = assemblyWorker();
+  plan.auto_origins = true;   // nothing to find: the only CM is at the model origin
+  const r = await assemblyBuild({ action: 'build', batch: false, plan, parts_dir: f.parts_dir }, { worker, root: f.root });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(calls.some(c => c.op === 'coordinate_system'), false);
+  assert.deepEqual(calls.filter(c => c.op === 'mass_check').map(c => c.a.coordinate_system), [undefined]);
+  const g = await assemblyFixture(), w2 = assemblyWorker();
+  const r2 = await assemblyBuild({ action: 'build', batch: false, plan: named, parts_dir: g.parts_dir }, { worker: w2.worker, root: g.root });
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  assert.deepEqual(w2.calls.filter(c => c.op === 'mass_check').map(c => c.a.coordinate_system), ['Sistema de coordenadas1']);
+});
+// v3.27: the worker helpers that need no SolidWorks (unwrap of a flipped mate, custom .sldmat databases, database paths, chamfer
+// legs, spline tangents) run in a self-test compiled from worker/*.cs + selftest/WorkerSelfTest.cs to a temp folder; it also
+// proves that the worker compiles. The worker in use is never touched. Skipped without the .NET Framework compiler.
+test('v3.27: autoprueba del worker (compila worker/*.cs + selftest, sin SolidWorks)', { timeout: 240000 }, async t => {
+  const fs = await import('node:fs'), path = await import('node:path'), { spawnSync } = await import('node:child_process'), os = await import('node:os'), { fileURLToPath } = await import('node:url');
+  const here = fileURLToPath(new URL('.', import.meta.url)), csc = path.join(process.env.WINDIR ?? 'C:\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+  const dlls = ['SolidWorks.Interop.sldworks.dll', 'SolidWorks.Interop.swconst.dll'];
+  if (process.platform !== 'win32' || !fs.existsSync(csc) || !dlls.every(d => fs.existsSync(path.join(here, d)))) { t.skip('sin csc.exe o sin las DLL de interop'); return; }
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-mcp-selftest-'));
+  try {
+    for (const d of dlls) fs.copyFileSync(path.join(here, d), path.join(out, d));
+    const sources = fs.readdirSync(path.join(here, 'worker')).filter(f => f.endsWith('.cs')).sort((a, b) => (a !== 'Worker.cs') - (b !== 'Worker.cs') || a.localeCompare(b)).map(f => path.join(here, 'worker', f));
+    const refs = ['System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Web.Extensions.dll', 'System.Xml.Linq.dll', 'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll', ...dlls.map(d => path.join(here, d))].map(r => '/r:' + r);
+    const exe = path.join(out, 'selftest.exe');
+    const c = spawnSync(csc, ['/nologo', '/target:exe', '/platform:x64', '/main:WorkerSelfTest', ...refs, '/out:' + exe, ...sources, path.join(here, 'selftest', 'WorkerSelfTest.cs')], { encoding: 'utf8', timeout: 180000 });
+    assert.equal(c.status, 0, 'el worker no compila:\n' + c.stdout + c.stderr);
+    const r = spawnSync(exe, [], { encoding: 'utf8', timeout: 60000 });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /SELFTEST OK/);
+    assert.doesNotMatch(r.stdout, /^FAIL /m);
+  } finally { fs.rmSync(out, { recursive: true, force: true }); }
+});
+// v3.27 chamfer options in part-ir/1 and sw_chamfer: distance-distance, flip and the face the distance is measured on
+test('v3.27 IR: chaflán distancia-distancia, flip y cara de la distancia', () => {
+  const base = { ir: 'part-ir/1', part: 'Cham', units: 'mm', params: { L: 40, c: 1.5 }, features: [
+    { id: 'b', op: 'extrude', sketch: { plane: 'top', entities: [{ rect: { from: [0, 0], to: ['L', 20] } }] }, depth: 10, direction: '+Y' }] };
+  const one = ch => resolveIR({ ...base, features: [...base.features, { id: 'ch', op: 'chamfer', edges: [{ near: [20, 10, 0] }], ...ch }] });
+  let r = one({ distance: 'c' });
+  assert.deepEqual(r.errors, []); assert.deepEqual(r.steps[1].args, { distance_mm: 1.5, angle_deg: 45 }, 'sin angle sigue siendo 45 (1x45)');
+  r = one({ distance: 'c', distance2: '3*c', flip: true, distance_face_near: ['L/2', 10, 5] });
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.steps[1].args, { distance_mm: 1.5, distance2_mm: 4.5, flip: true, distance_face_point_mm: [20, 10, 5] }, 'distance2 no manda angle_deg');
+  r = one({ distance: 1.5, angle: 71.57, distance_face_near: [20, 10, 5] });
+  assert.deepEqual(r.steps[1].args, { distance_mm: 1.5, angle_deg: 71.57, distance_face_point_mm: [20, 10, 5] });
+  assert.deepEqual(one({ distance: 1, flip: false }).steps[1].args, { distance_mm: 1, angle_deg: 45 }, 'flip false no se manda');
+  assert.match(one({ distance: 1, angle: 30, distance2: 2 }).errors.join(), /angle .* o con distance2 .* no los dos/);
+  assert.match(one({ distance: 1, flip: 'si' }).errors.join(), /flip true\|false/);
+  assert.match(one({ distance: 1, distance2: 0 }).errors.join(), /distance2 > 0/);
+  assert.match(one({ distance: 1, distance_face_near: [1, 2] }).errors.join(), /distance_face_near: punto \[x, y, z\]/);
+  // what part_build sends is accepted by the public sw_chamfer schema
+  const ok = a => { assert.equal(validate.get('sw_chamfer')(a), true, JSON.stringify(validate.get('sw_chamfer').errors)); assert.equal(argumentError('chamfer', a), null); };
+  ok({ document_id: 'x', edge_points_mm: [[0, 0, 0]], distance_mm: 1.5, distance2_mm: 4.5, flip: true, distance_face_point_mm: [20, 10, 5] });
+  ok({ document_id: 'x', edge_points_mm: [[0, 0, 0]], distance_mm: 1 });
+  ok({ document_id: 'x', edge_points_mm: [[0, 0, 0]], distance_mm: 1, angle_deg: 71.57, distance_face_point_mm: [0, 0, 1] });
+  assert.match(argumentError('chamfer', { document_id: 'x', edge_points_mm: [[0, 0, 0]], distance_mm: 1, angle_deg: 30, distance2_mm: 2 }), /not both/);
+  assert.equal(validate.get('sw_chamfer')({ document_id: 'x', edge_points_mm: [[0, 0, 0]], distance_mm: 1, distance_face_point_mm: [0, 0] }), false);
+});
+// v3.27 spline entity in part-ir/1: points it passes through (expressions allowed), closed, no tangents yet
+test('v3.27 IR: entidad spline con puntos, cerrada, sin tangentes todavía', () => {
+  const sk = (ents, op = 'extrude') => resolveIR({ ir: 'part-ir/1', part: 'Spl', units: 'mm', params: { H: 30, R: 12 }, features: [
+    { id: 's', op, sketch: { plane: 'front', entities: ents }, ...(op === 'extrude' ? { depth: 5 } : {}) }] });
+  let r = sk([{ spline: { points: [[0, 0], ['R', 'H/2'], [0, 'H']] } }, { line: { from: [0, 'H'], to: [0, 0] } }]);
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.steps[0].sketch.entities[0], { kind: 'spline', points_mm: [[0, 0], [12, 15], [0, 30]] });
+  assert.ok(r.steps[0].candidates.some(c => c.expr === 'R' && c.value === 12), 'los puntos se acotan con sus expresiones');
+  assert.ok(r.steps[0].candidates.some(c => c.expr === 'H/2' && c.value === 15));
+  r = sk([{ spline: { points: [[0, 0], [10, 5], [0, 10]], closed: true, construction: true } }], 'sketch');
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.steps[0].sketch.entities[0], { kind: 'spline', points_mm: [[0, 0], [10, 5], [0, 10]], closed: true, construction: true });
+  assert.match(sk([{ spline: { points: [[0, 0]] } }]).errors.join(), /spline.points .* de 2 a 500 puntos/);
+  assert.match(sk([{ spline: { points: [[0, 0], [5, 5]], closed: true } }]).errors.join(), /de 3 a 500 puntos/);
+  assert.match(sk([{ spline: { points: [[0, 0], [5, 5]], start_tangent_deg: 90 } }]).errors.join(), /start_tangent_deg todavía no/);
+  assert.match(sk([{ spline: { points: [[0, 0], [0, 0], [5, 5]] } }]).errors.join(), /dos puntos seguidos iguales/);
+  assert.match(sk([{ spline: { points: [[0, 0], [5, 5]], closed: 'yes' } }]).errors.join(), /closed true\|false/);
+  assert.match(sk([{ bezier: {} }]).errors.join(), /no soportada \(line, rect, poly, circle, arc, slot, spline\)/);
+  // the worker entity is accepted by the public sw_create_sketch schema
+  const ent = sk([{ spline: { points: [[0, 0], [10, 5], [0, 10]], closed: true } }], 'sketch').steps[0].sketch.entities;
+  assert.equal(validate.get('sw_create_sketch')({ document_id: 'x', plane_index: 0, entities: ent }), true, JSON.stringify(validate.get('sw_create_sketch').errors));
+});
+
+test('v3.28: drawing_sheets logos en el formato de hoja (file + box_mm)', () => {
+  const check = validate.get('sw_drawing_sheets');
+  const ok = { document_id: 'dr', action: 'logos', sheet: 'Hoja1', logos: [{ file: 'C:\\logos\\upmh.png', box_mm: [205, 12, 30, 15] }, { file: 'C:\\logos\\aero.png', box_mm: [240, 12, 30, 15] }] };
+  assert.equal(check(ok), true); assert.equal(argumentError('drawing_sheets', ok), null);
+  for (const bad of [{ logos: [] }, { logos: [{ file: 'C:\\a.png' }] }, { logos: [{ file: 'C:\\a.png', box_mm: [1, 2, 3] }] }, { logos: [{ file: 'C:\\a.png', box_mm: [1, 2, 3, 4], scale: 2 }] }])
+    assert.equal(check({ document_id: 'dr', action: 'logos', ...bad }), false, JSON.stringify(bad));
+  assert.match(argumentError('drawing_sheets', { document_id: 'dr', action: 'logos' }), /needs: logos/);
+  assert.match(argumentError('drawing_sheets', { document_id: 'dr', action: 'list', logos: ok.logos }), /action logos/);
+  assert.match(argumentError('drawing_sheets', { document_id: 'dr', action: 'logos', logos: [{ file: 'C:\\a.png', box_mm: [0, 0, 0, 10] }] }), /width and height > 0/);
+  const desc = tools.find(t => t.operation === 'drawing_sheets').description;
+  assert.match(desc, /construction line/); assert.match(desc, /save_format_to/);
+  assert.match(tools.find(t => t.operation === 'sketch_picture').description, /construction_lines_removed/);
+});
+
+test('v3.28: bom format de una lista ya puesta (alto, anchos, filas, ancla, posición)', () => {
+  const check = validate.get('sw_bom');
+  const ok = { document_id: 'dr', action: 'format', text_height_mm: 2.5, column_widths_mm: [10, 40, 60, 15], position_mm: [415, 60], anchor: 'bottom_right' };
+  assert.equal(check(ok), true); assert.equal(argumentError('bom', ok), null);
+  assert.equal(check({ document_id: 'dr', action: 'format', bom: 'Tabla de materiales1', row_height_mm: 5, header_row_height_mm: 7, strip_header_fonts: false }), true);
+  for (const bad of [{ text_height_mm: 0.1 }, { column_widths_mm: [] }, { anchor: 'center', position_mm: [1, 2] }, { row_height_mm: 0 }])
+    assert.equal(check({ document_id: 'dr', action: 'format', ...bad }), false, JSON.stringify(bad));
+  assert.match(argumentError('bom', { document_id: 'dr', action: 'format' }), /at least one/);
+  assert.match(argumentError('bom', { document_id: 'dr', action: 'format', anchor: 'top_left', text_height_mm: 3 }), /needs position_mm/);
+  assert.match(argumentError('bom', { document_id: 'dr', action: 'format', text_height_mm: 3, template: 'C:\\x.sldbomtbt' }), /action insert/);
+  assert.match(argumentError('bom', { document_id: 'dr', action: 'insert', text_height_mm: 3 }), /action format/);
+  assert.match(argumentError('bom', { document_id: 'dr', action: 'insert', anchor: 'bottom_right' }), /top_left or top_right/);
+  assert.equal(argumentError('bom', { document_id: 'dr', action: 'insert', anchor: 'top_right', position_mm: [400, 280] }), null);
+  assert.equal(argumentError('bom', { document_id: 'dr', action: 'read' }), null);
+});
+
+test('v3.28: drawing_edit notes, move_note y delete_note (notas sueltas)', () => {
+  const check = validate.get('sw_drawing_edit');
+  for (const row of [{ action: 'notes' }, { action: 'notes', find: 'escala' }, { action: 'move_note', texts: ['Ensamble general'], to_mm: [200, 280] }, { action: 'move_note', find: 'Nota', by_mm: [0, -10] }, { action: 'delete_note', near_mm: [100, 50], radius_mm: 5 }]) {
+    const args = { document_id: 'dr', sheet: 'Hoja1', ...row };
+    assert.equal(check(args), true, JSON.stringify(row)); assert.equal(argumentError('drawing_edit', args), null, JSON.stringify(row));
+  }
+  assert.match(argumentError('drawing_edit', { document_id: 'dr', sheet: 'Hoja1', action: 'delete_note' }), /texts, find or near_mm/);
+  assert.match(argumentError('drawing_edit', { document_id: 'dr', sheet: 'Hoja1', action: 'move_note', find: 'x' }), /exactly one of to_mm/);
+  assert.match(argumentError('drawing_edit', { document_id: 'dr', sheet: 'Hoja1', action: 'move_note', find: 'x', to_mm: [1, 2], by_mm: [1, 2] }), /exactly one of to_mm/);
+  const desc = tools.find(t => t.operation === 'drawing_edit').description;
+  assert.match(desc, /remaining/); assert.match(desc, /delete_note/);
+});
+
+test('v3.28: export pdf en alta calidad y pack_and_go sin falsa alarma con los originales abiertos', () => {
+  const check = validate.get('sw_export');
+  assert.equal(check({ document_id: 'dr', name: 'Cohete C1.pdf', pdf: { high_quality: true, dpi: 600 } }), true);
+  assert.equal(check({ document_id: 'dr', name: 'Cohete C1.pdf', pdf: { dpi: 300 } }), true);
+  for (const pdf of [{}, { dpi: 50 }, { dpi: 2400 }, { dpi: 300.5 }, { quality: 'high' }]) assert.equal(check({ document_id: 'dr', name: 'a.pdf', pdf }), false, JSON.stringify(pdf));
+  assert.equal(argumentError('export', { document_id: 'dr', name: 'a.pdf', pdf: { high_quality: true } }), null);
+  assert.match(argumentError('export', { document_id: 'dr', name: 'a.dxf', pdf: { high_quality: true } }), /\.pdf name/);
+  assert.equal(argumentError('export', { document_id: 'dr', name: 'a.step' }), null);
+  const pack = tools.find(t => t.operation === 'pack_and_go').description;
+  assert.match(pack, /by file name/); assert.match(pack, /isolated_open_verified/);
+  for (const t of ['export', 'pack_and_go', 'bom', 'drawing_sheets', 'drawing_edit', 'sketch_picture']) assert.ok(!tools.find(x => x.operation === t).description.includes("'"), t + ' description without apostrophes');
+});
+
+test('v3.29: analyze rápido (conteo de pdftotext de una vez y tipo de página)', async () => {
+  const { splitPdftotextPages, pageKind } = await import('./drawing_analyze.mjs');
+  assert.deepEqual(splitPdftotextPages('80.00 R5\n\fESCALA 1:2 MATERIAL\f\f', 3), [2, 3, 0]);
+  assert.equal(splitPdftotextPages('una sola página\f', 3), null, 'menos páginas que las de pypdf: se cuenta como antes');
+  assert.equal(pageKind(false, 0), 'vector'); assert.equal(pageKind(true, 5), 'mixed'); assert.equal(pageKind(true, 0), 'raster');
+});
+
+test('v3.29: analyze de un PDF con vistas, en pocos procesos y con la ruta con diagonales', async () => {
+  if (process.platform !== 'win32') return;
+  const { drawingRead } = await import('./drawing_read.mjs');
+  const { analyzeDrawing } = await import('./drawing_analyze.mjs');
+  const { mkdir, writeFile, stat } = await import('node:fs/promises');
+  const { fileURLToPath } = await import('node:url');
+  const dir = fileURLToPath(new URL('./generated/drawing_read/', import.meta.url));
+  await mkdir(dir, { recursive: true });
+  // an A3 sheet: frame, two parts drawn as strokes, dims above two big labels, and the title block lines
+  const page = ['1 w 20 20 1150 800 re S', '2 w 150 450 300 200 re S 200 500 m 400 600 l S', '2 w 700 420 250 260 re S 760 480 130 140 re S',
+    'BT /F1 7 Tf 1 0 0 1 280 665 Tm (100.00) Tj ET', 'BT /F1 7 Tf 1 0 0 1 120 540 Tm (49.43) Tj ET', 'BT /F1 7 Tf 1 0 0 1 800 695 Tm (65.10) Tj ET',
+    'BT /F1 7 Tf 1 0 0 1 960 540 Tm (R5) Tj ET', 'BT /F1 24 Tf 1 0 0 1 250 400 Tm (TUBO) Tj ET', 'BT /F1 24 Tf 1 0 0 1 700 380 Tm (TAPA SUPERIOR) Tj ET',
+    'BT /F1 7 Tf 1 0 0 1 900 80 Tm (MATERIAL: ACERO 1020 ESCALA 1:2) Tj ET', 'BT /F1 7 Tf 1 0 0 1 900 60 Tm (MASA = 1.25 kg) Tj ET'].join('\n');
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1190.55 841.89] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${Buffer.byteLength(page)} >>\nstream\n${page}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let body = '%PDF-1.4\n'; const off = [];
+  objs.forEach((o, i) => { off.push(Buffer.byteLength(body)); body += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = Buffer.byteLength(body);
+  body += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${off.map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  const pdf = dir + 'vistas v329.pdf';
+  await writeFile(pdf, body + `\n%${Date.now()}`);   // new bytes each run: no cache hit
+  const r = await analyzeDrawing({ path: pdf.replace(/\\/g, '/'), action: 'analyze' });
+  assert.equal(r.degraded, false); assert.equal(r.cached, false); assert.equal(r.page_count, 1); assert.ok(!r.path.includes('/'), 'ruta con diagonales normalizada');
+  const p = r.pages[0];
+  assert.equal(p.kind, 'vector');
+  assert.deepEqual(p.views.map(v => v.name), ['TUBO', 'TAPA SUPERIOR']);
+  assert.deepEqual(p.views[0].dimension_candidates.map(c => c.raw).sort(), ['100.00', '49.43']);
+  assert.ok(p.key_lines.some(l => /MASA/.test(l.text)) && p.key_lines.some(l => /MATERIAL/.test(l.text)));
+  // the TUBO strokes (x 52.9-158.8 mm, y 67.7-138.3 mm from the top) are inside its grown region
+  const [x0, y0, x1, y1] = p.views[0].region_mm;
+  assert.ok(x0 <= 53 && y0 <= 68 && x1 >= 158 && y1 >= 138, JSON.stringify(p.views[0].region_mm));
+  for (const f of [p.full_render, ...p.views.map(v => v.image)]) assert.ok((await stat(f)).size > 0, f);
+  assert.ok(['pdfium', 'winrt'].includes(r.renderer));
+  const again = await analyzeDrawing({ path: pdf, action: 'analyze' });
+  assert.equal(again.cached, true);
+  // v3.29: text and render no longer start a Python just for info; a path with forward slashes renders (WinRT refused it)
+  const text = await drawingRead({ path: pdf, action: 'text' });
+  assert.ok(text.words.some(w => w.text === 'TUBO'));
+  const png = await drawingRead({ path: pdf.replace(/\\/g, '/'), action: 'render', region_mm: [20, 20, 180, 160], width_px: 400 });
+  assert.equal(png.width_px, 400);
+});
+
+test('v3.29: deliver_to pide ruta absoluta antes de empaquetar, opciones de STL y corte con superficie por cuerpos', async () => {
+  const pg = validate.get('sw_pack_and_go');
+  assert.equal(pg({ document_id: 'x', folder_name: 'cohete', deliver_to: 'Cohete C1' }), true, 'the schema takes any string; argumentError checks it');
+  assert.match(argumentError('pack_and_go', { document_id: 'x', folder_name: 'cohete', deliver_to: 'Cohete C1' }), /ABSOLUTE path/);
+  assert.match(argumentError('pack_and_go', { document_id: 'x', folder_name: 'cohete', deliver_to: '..\\Cohete C1' }), /ABSOLUTE path/);
+  assert.equal(argumentError('pack_and_go', { document_id: 'x', folder_name: 'cohete', deliver_to: 'C:\\Users\\u\\Downloads\\Cohete C1', main_name: 'Cohete C1.SLDASM' }), null);
+  assert.match(argumentError('pack_and_go', { document_id: 'x', folder_name: 'cohete', main_name: 'Cohete C1.SLDASM' }), /go with deliver_to/);
+  const ex = validate.get('sw_export');
+  assert.equal(ex({ document_id: 'p', name: 'Tubo.stl', stl: { deviation_mm: 0.01, angle_deg: 2, units: 'mm', binary: true, translate_positive: false } }), true);
+  assert.equal(ex({ document_id: 'p', name: 'Tubo.stl', stl: {} }), true);
+  for (const stl of [{ deviation_mm: 0 }, { angle_deg: 90 }, { units: 'km' }, { quality: 'fine' }]) assert.equal(ex({ document_id: 'p', name: 'Tubo.stl', stl }), false, JSON.stringify(stl));
+  assert.match(argumentError('export', { document_id: 'p', name: 'Tubo.step', stl: { binary: true } }), /\.stl name/);
+  assert.equal(argumentError('export', { document_id: 'p', name: 'Tubo.STL', stl: { binary: true } }), null);
+  const d = t => tools.find(x => x.operation === t).description;
+  assert.match(d('export'), /MODEL coordinates/); assert.match(d('export'), /box_mm/);
+  assert.match(d('surface'), /target_points_mm: a point ON a face of each solid to cut/);
+  assert.match(d('drawing_read'), /timing_s/);
+  for (const t of ['export', 'pack_and_go', 'surface', 'drawing_read']) assert.ok(!d(t).includes("'"), t + ' description without apostrophes');
+  // worker sources (built with npm run build): the sketch guard closes a left-open sketch once; a failed cut closes its sketch
+  const { readFile } = await import('node:fs/promises');
+  const src = async f => readFile(new URL('./worker/' + f, import.meta.url), 'utf8');
+  const worker = await src('Worker.cs'), modeling = await src('Modeling.cs'), analysis = await src('Analysis.cs'), surfaces = await src('Surfaces.cs'), features = await src('Features.cs');
+  assert.match(worker, /was left open \(usually by a failed cut or extrude\)/);
+  assert.match(modeling, /its sketch was left open by SolidWorks and was closed again/);
+  assert.match(modeling, /StlWithOptions\(d,path/);
+  assert.ok(analysis.indexOf('DeliverPlan(d,a,files,out r0') > 0 && analysis.indexOf('DeliverPlan(d,a,files,out r0') < analysis.indexOf('Directory.CreateDirectory(dest)'), 'deliver_to is checked before the package folder is made');
+  assert.match(surfaces, /fm\.InsertCutSurface\(rev,0,true,auto,targets,out err\)/);
+  assert.match(features, /also as a geometry pattern/);
+});
+
+test('v3.30: superficie plana con un punto en la arista abierta (toma todo el borde), aviso de croquis 3D y de lazo no plano', async () => {
+  const d = name => tools.find(t => t.name === 'sw_' + name).description;
+  assert.match(d('surface'), /takes its whole open boundary, so one point caps a loft end/);
+  const { readFile } = await import('node:fs/promises');
+  const surfaces = await readFile(new URL('./worker/Surfaces.cs', import.meta.url), 'utf8');
+  assert.match(surfaces, /static List<IEdge> OpenLoopAt\(IModelDoc2 d,double\[\] pmm\)/);
+  assert.match(surfaces, /is a 3D sketch\. Give edge_points_mm instead/);
+  // measured in CAD: after a failed InsertPlanarRefSurface the edges are disconnected, so flatness is measured before the attempt
+  assert.match(surfaces, /planarFlat=LoopFlatness\(sel\)/);
+  assert.match(surfaces, /if\(act=="planar"&&planarFlat!=null\)chk\+=planarFlat;/);
+  assert.match(surfaces, /bodies wrapped for COM/);
+});
+
+test('v3.31: matriz circular de cuerpos (1 pala de hélice ×4)', async () => {
+  assert.equal(argumentError('circular_pattern',{document_id:'a',body_points_mm:[[1,2,3]],count:4,axis:'X'}),null);
+  assert.match(argumentError('circular_pattern',{document_id:'a',count:4,axis:'X'}),/features or body_points_mm/);
+  assert.match(argumentError('circular_pattern',{document_id:'a',features:['F'],body_points_mm:[[1,2,3]],count:4,axis:'X'}),/features or body_points_mm/);
+  const { readFile } = await import('node:fs/promises');
+  const features = await readFile(new URL('./worker/Features.cs', import.meta.url), 'utf8');
+  assert.match(features, /Mark\(d,AnyFaceAt\(d,p,"body_points_mm"\)\.GetBody\(\),256,"body to pattern"\)/);
+});
+
+test('v3.31: relleno con contacto tangente/curvatura y recorte que suelta caras sin conexión', async () => {
+  assert.equal(argumentError('surface',{document_id:'a',action:'fill',edge_points_mm:[[1,2,3]],contact:'tangent'}),null);
+  const { readFile } = await import('node:fs/promises');
+  assert.match(await readFile(new URL('./tools.mjs', import.meta.url), 'utf8'), /contact:\{type:'string',enum:\['contact','tangent','curvature'\]\}/);
+  const surf = await readFile(new URL('./worker/Surfaces.cs', import.meta.url), 'utf8');
+  assert.match(surf, /ctS=="tangent"\?1:ctS=="curvature"\?2/);
+  assert.match(surf, /OpenLoopAt\(d,p\)/);
+  const trim = await readFile(new URL('./worker/TrimSplit.cs', import.meta.url), 'utf8');
+  assert.match(trim, /keepBodies\.Contains\(body\(f\)\)/);
+});
+test('v3.38: cotas con trazos vacíos [0,0,0,0] y guardar un plano con las piezas de sus vistas desplegadas', async () => {
+  const { readSheet } = await import('./dims_layout.mjs');
+  const thin = { ...dimH(0, 1.4, 60, 61.4, 90), lines: [[60, 100, 60, 88.2], [0, 0, 0, 0], [0, 0, 0, 0], [61.4, 100, 61.4, 88.2]] };
+  const read = readSheet(sheetOf([thin])).dims[0];
+  assert.equal(read.lines.length, 2, 'the empty lines are not read as lines to the sheet origin');
+  assert.ok(read.lines.every(l => l.some(v => v !== 0)));
+  const { readFile } = await import('node:fs/promises');
+  const worker = await readFile(new URL('./worker/Worker.cs', import.meta.url), 'utf8');
+  assert.match(worker, /\(doc\.GetType\(\)==2\|\|doc\.GetType\(\)==3\)&&a\.ContainsKey\("include_references"\)/);
+  assert.match(worker, /v\.IsFlatPatternView\(\)/);
+});
+test('v3.41 counts: a round or a chamfer the part has more than once says how many (4 X R10, 8 X R5, 4 X Ø8, 2 X 1 X 45°)', async () => {
+  const { roundCounts, countTexts } = await import('./dims_layout.mjs');
+  const Z = [0, 0, 1], arc = (x, y, r, sweep) => ({ axis: Z, point: [x, y, 0], r, sweep });
+  // the oval cover: 4 corners R10, 8 tab corners R5, 2 slot ends R18, 4 holes Ø8 (each in two halves of one axis: one row)
+  const sizes = { rounds: [...[0, 1, 2, 3].map(i => arc(i * 10, 0, 10, Math.PI / 2)), ...[0, 1, 2, 3, 4, 5, 6, 7].map(i => arc(i * 10, 5, 5, Math.PI / 2)), arc(-30, 0, 18, Math.PI), arc(30, 0, 18, Math.PI), ...[0, 1, 2, 3].map(i => arc(i * 20, 9, 4, 2 * Math.PI))] };
+  const n = roundCounts(sizes);
+  assert.deepEqual([n.radius(10), n.radius(5), n.radius(18), n.diameter(8), n.radius(4), n.diameter(20)], [4, 8, 2, 4, 4, 0]);
+  // tabs facing each other: their holes and corners share an axis line, but along it they are apart; two halves of one hole are one
+  const pair = (r, sweep, spans) => ({ axis: Z, point: [0, 0, 0], r, sweep, spans });
+  const m = roundCounts({ rounds: [pair(4, 2 * Math.PI, [[28.6, 30], [28.6, 30], [-30, -28.6], [-30, -28.6]]), pair(5, Math.PI / 2, [[28.6, 30], [-30, -28.6]]), pair(10, 2 * Math.PI, [[0, 50], [50, 100]])] });
+  assert.deepEqual([m.diameter(8), m.radius(5), m.diameter(20)], [2, 2, 1]);
+  const dims = [
+    { id: 'a', view: 'V1', type: 5, value: 10, unit: 'mm', name: 'D0@Romper esquina1@p', text: 'R10' },
+    { id: 'b', view: 'V2', type: 5, value: 5, unit: 'mm', name: 'D0@Romper esquina2@p', text: 'R5' },
+    { id: 'c', view: 'V2', type: 6, value: 8, unit: 'mm', name: 'RD2@V2@d', text: 'Ø8' },
+    { id: 'd', view: 'V1', type: 6, value: 30, unit: 'mm', name: 'D1@Croquis2@p', text: 'Ø30' },
+    { id: 'e', view: 'V1', type: 6, value: 8, unit: 'mm', name: 'D2@Croquis3@p', text: '4 X Ø8' },
+    { id: 'f', view: 'V1', type: 2, value: 1, unit: 'mm', name: 'D1@Chaflán1@p', text: '1' },
+    { id: 'g', view: 'V1', type: 3, value: 45, unit: 'deg', name: 'D2@Chaflán1@p', text: '45°' },
+    { id: 'h', view: 'V1', type: 2, value: 2, unit: 'mm', name: 'D1@Chaflán2@p', text: '2' }
+  ];
+  const r = countTexts(dims, n, [{ name: 'Chaflán1', count: 2, lengths_mm: [1], angle_deg: 45 }, { name: 'Chaflán2', count: 1, lengths_mm: [2], angle_deg: null }], [{ id: 'x', prefix: '2 X <MOD-DIAM>' }]);
+  const by = id => r.texts.find(t => t.id === id);
+  assert.equal(by('a').prefix, '4 X R');
+  assert.equal(by('b').prefix, '8 X R');
+  assert.equal(by('c').prefix, '4 X <MOD-DIAM>', 'one made on the sheet counts too');
+  assert.equal(by('d'), undefined, 'one of a kind says nothing');
+  assert.equal(by('e'), undefined, 'one that already says how many is left alone');
+  assert.deepEqual([by('f').prefix, by('f').suffix], ['2 X ', ' X 45°'], 'the chamfer on its length');
+  assert.deepEqual(r.deletes, ['g'], 'its angle goes: the length says it');
+  assert.deepEqual([by('h').prefix, by('h').suffix], [undefined, ' X 45°'], 'one equal-distance chamfer: no count, 45°');
 });

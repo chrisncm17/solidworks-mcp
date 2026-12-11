@@ -73,7 +73,7 @@ partial class Worker {
      foreach(var en in Items(args["entities"])){var ed=en as Dictionary<string,object>;if(ed!=null&&ed.ContainsKey("component")&&Convert.ToString(ed["component"])==oldName)ed["component"]=nowNew[0];}
      if(Convert.ToString(args["type"])=="unsupported"){remated.Add(new{mate=mn,ok=false,error="mate type not re-creatable"});continue;}
      // the new mate first: the broken one is deleted only once its replacement exists
-     object nm;try{object r;TryAssembly2("add_mate",args,d,out r);var p=r.GetType().GetProperty("mate");nm=p==null?null:p.GetValue(r,null);}
+     object nm;try{object r;TryAssembly2("add_mate",args,d,out r);double[] ft;r=UnwrapMateResult(r,out ft);var p=r.GetType().GetProperty("mate");nm=p==null?null:p.GetValue(r,null);}
      catch(Exception ex){remated.Add(new{mate=mn,ok=false,error=ex.Message});continue;}
      d.ClearSelection2(true);bool del=mf.Select2(false,0)&&d.Extension.DeleteSelection2(0);d.ClearSelection2(true);
      remated.Add(new{mate=mn,ok=del,new_mate=nm,error=del?null:"re-created as "+nm+" but the broken "+mn+" could not be deleted"});}

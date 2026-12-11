@@ -473,15 +473,16 @@ export function planNeeded(sizes, measures, views, opts = {}) {
     if (known < 3 && unknownEnds.length) { for (const e of unknownEnds) geo.put(a, e.point[a]); known++; }
     for (const e of [...c.ends].sort((p, q) => p.r - q.r)) { if (known >= 3 || isKnownR(e)) continue; const k = 'D' + VAL(e.r * 2); if (!geo.needs.has(k)) geo.needs.set(k, { cls: 'D', value: e.r * 2, count: 1, axes: new Set([a]), half_turn: false }); known++; }
   }
-  // chamfers: one dimension for each size of chamfer, "2 X 45° TYP"
+  // chamfers: one dimension for each size of chamfer. v3.41 (the user, 3-dic) with more than one it says how many: "4 X 2 X 45°"
+  // (each face gave two rows, one per side; a face repeated around an axis counts its repeats)
   for (const ch of chamfers.values()) {
     for (const row of ch.rows) { geo.put(row.axis, row.soft); geo.put(row.axis, row.hard); geo.axes[row.axis].ties.push([row.soft, row.hard]); }
-    const many = ch.rows.length > 2 || ch.rows.some(r => r.repeats > 1) ? ' TYP' : '';
+    const times = Math.max(1, Math.round(ch.rows.reduce((s, r) => s + (r.repeats > 1 ? r.repeats : 1), 0) / 2)), count = times > 1 ? { prefix: times + ' X ' } : {};
     const dim = byPref(measures).find(m => has(m, 'C', ch.value)) ?? byPref(measures).find(m => m.cls === 'L' && near(m.value, ch.value, VTOL) && feet.has(m.name) && ch.rows.some(r => r.axis === feet.get(m.name).axis && ((near(feet.get(m.name).p0, r.soft) && near(feet.get(m.name).p1, r.hard)) || (near(feet.get(m.name).p1, r.soft) && near(feet.get(m.name).p0, r.hard)))));
-    if (dim) keep(dim, dim.cls === 'C' ? (many ? { suffix: many } : {}) : { suffix: ' X 45°' + many });
+    if (dim) keep(dim, dim.cls === 'C' ? count : { ...count, suffix: ' X 45°' });
     else {
       const pairs = ch.rows.filter(r => r.axis === ch.rows[0].axis).map(r => [r.hard, r.soft]).filter(([u, v]) => !blockedPair(ch.rows[0].axis, u, v));
-      missing.push({ kind: 'L', axis: ch.rows[0].axis, pairs, value: VAL(ch.value), what: 'chaflán', suffix: ' X 45°' + many, ...(pairs.length ? {} : { unreachable: true }) });
+      missing.push({ kind: 'L', axis: ch.rows[0].axis, pairs, value: VAL(ch.value), what: 'chaflán', ...count, suffix: ' X 45°', ...(pairs.length ? {} : { unreachable: true }) });
     }
   }
   // the sizes of what is round
@@ -495,7 +496,8 @@ export function planNeeded(sizes, measures, views, opts = {}) {
       if (flat) { keep(flat, { prefix: (many ? n.count + ' X ' : '') + '<MOD-DIAM>' }); continue; }
       missing.push({ kind: 'D', value: VAL(n.value), count: n.count, axes: [...n.axes], ...(many ? { prefix: n.count + ' X <MOD-DIAM>' } : {}), ...(cannot.has('D|' + VAL(n.value)) ? { unreachable: true } : {}) });
     } else {
-      const text = !many ? {} : n.count <= 4 ? { prefix: n.count + ' X R' } : { suffix: ' TYP' };
+      // v3.41 (the user, 3-dic) however many there are, the radius says how many: "8 X R5", not TYP
+      const text = many ? { prefix: n.count + ' X R' } : {};
       const dim = byPref(measures).find(m => has(m, 'R', n.value)) ?? (geo.needs.has('D' + VAL(n.value * 2)) ? null : byPref(measures).find(m => has(m, 'D', n.value * 2)));
       if (dim) { keep(dim, dim.cls === 'R' ? text : {}); continue; }
       // the two sides of a slot: its width says its radius

@@ -64,7 +64,7 @@ Ask your agent: *"Start SolidWorks with sw_exam_ready, then build a 100 x 60 x 1
 ## All tools
 
 <!-- tools:start -->
-**126 tools.** Every option of every tool: [docs/TOOLS.md](docs/TOOLS.md).
+**129 tools.** Every option of every tool: [docs/TOOLS.md](docs/TOOLS.md).
 
 <details><summary><b>Session and documents</b> (20)</summary>
 
@@ -93,7 +93,7 @@ Ask your agent: *"Start SolidWorks with sw_exam_ready, then build a 100 x 60 x 1
 
 </details>
 
-<details><summary><b>Part modeling</b> (44)</summary>
+<details><summary><b>Part modeling</b> (45)</summary>
 
 | Tool | What it does |
 |---|---|
@@ -136,6 +136,7 @@ Ask your agent: *"Start SolidWorks with sw_exam_ready, then build a 100 x 60 x 1
 | `sw_sketch_3d` | 3D sketch (Croquis 3D): a path that is not in one plane, for sw_sweep or as a guide. |
 | `sw_sketch_picture` | Put a picture of a drawing (one view of a 3-view, a blueprint) in a NEW sketch at its real scale, to trace splines, profiles and guide curves on it (Sketch Picture). |
 | `sw_sketch_plane` | Move an existing sketch onto another planar support (Editar plano de croquis) without redrawing it: face_of_sketch (the face/plane another sketch sits on), plane (referen… |
+| `sw_sketch_point` | Move one point of a sketch segment of a managed part (point start\|end of a line or arc, center of an arc or circle) to to_mm in SKETCH coordinates (read them with sw_sket… |
 | `sw_split_line` | Split line (Linea de particion) by projection: the sketch is projected onto the faces given by face_points_mm (a point ON each face), dividing them so part of a face can … |
 | `sw_suppress_feature` | Suppress or unsuppress a named feature in the active configuration of a managed part and rebuild. |
 | `sw_sweep` | Keeps the SolidWorks default tree name (features are never renamed); |
@@ -199,11 +200,12 @@ Ask your agent: *"Start SolidWorks with sw_exam_ready, then build a 100 x 60 x 1
 
 </details>
 
-<details><summary><b>Verification, export and delivery</b> (21)</summary>
+<details><summary><b>Verification, export and delivery</b> (23)</summary>
 
 | Tool | What it does |
 |---|---|
 | `sw_appearance` | Part-level color (MaterialPropertyValues) without touching geometry, mass or the tree. |
+| `sw_autosave` | Autoguardado: every 5 minutes (SW_AUTOSAVE_MIN, 0 = off) the MCP saves a COPY of each document it has open with unsaved changes in generated\autosave\<file>\<file> autogu… |
 | `sw_boundary` | Recubrir por limite (Boundary boss/cut): like sw_loft but each profile influences the whole shape, giving smoother transitions; |
 | `sw_combine` | Combinar bodies of a multibody managed part (Insertar > Operaciones > Combinar). |
 | `sw_compare_volume` | Compare measured solid volume against a positive target in mm^3 with an explicitly supplied tolerance percent. |
@@ -223,6 +225,7 @@ Ask your agent: *"Start SolidWorks with sw_exam_ready, then build a 100 x 60 x 1
 | `sw_surface` | The Surfaces tab (Superficies), one action per call, on a managed part; |
 | `sw_topology` | Inspect faces and unique edges with short-lived selection references. |
 | `sw_tree_folder` | Put named features of a managed part (reference planes, sketches...) in one folder of the FeatureManager tree (Carpeta1..., default name, nothing is renamed) so a model w… |
+| `sw_weldment` | Piezas soldadas (weldments) on a managed part. |
 | `sw_wrap` | Envolver: wrap a closed sketch onto a face of the part. |
 
 </details>

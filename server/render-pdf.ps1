@@ -1,5 +1,7 @@
 param([string]$InputPath,[string]$OutputPath,[int]$Page=1,[int]$Width=1600,[string]$Region='')
 $ErrorActionPreference='Stop'
+# v3.29: WinRT GetFileFromPathAsync refuses forward slashes (C:/x/plano.pdf)
+$InputPath=[IO.Path]::GetFullPath($InputPath)
 $allowed=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'generated\drawing_read'))
 if([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($OutputPath)) -ne $allowed -or [IO.Path]::GetExtension($OutputPath) -ne '.png') {throw 'Salida permitida solo en generated/drawing_read/*.png'}
 if($Width -lt 1 -or $Width -gt 3000) {throw 'Width debe estar entre 1 y 3000'}

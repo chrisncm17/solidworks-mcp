@@ -14,6 +14,7 @@ using SolidWorks.Interop.swconst;
 //  hide_construction puts construction lines/points of the sheet and view sketches on a hidden layer
 //  black             makes every dimension (and optionally note) of the sheet black (B&W drawings)
 //  color             same as black with color "#RRGGBB" (e.g. royal blue dimensions); texts: only those notes (e.g. red part names)
+//  notes / move_note / delete_note   v3.28 loose notes of the sheet (DrawingNotes.cs)
 partial class Worker {
  class SheetDim{public IView View;public IDisplayDimension Dd;public double Value;public bool Ang;public double[] Pos;}
  static List<SheetDim> SheetDimensions(IDrawingDoc dr,string onlyView){
@@ -53,7 +54,11 @@ partial class Worker {
     if(to!=null){if(an.SetPosition2(to[0]/1000,to[1]/1000,0))done.Add(DimRow(x));}
     else{d.ClearSelection2(true);if(an.Select3(false,null)&&d.Extension.DeleteSelection2(0))done.Add(new{view=x.View.Name,value=Math.Round(x.Value,3),text_mm=new[]{Math.Round(x.Pos[0],1),Math.Round(x.Pos[1],1)}});}}
    d.ClearSelection2(true);d.EditRebuild3();
+   // v3.28 (cohete C1): deleting a dimension can move others of the same view, so a delete returns the dimensions left, with their new text positions
+   if(action=="delete"){result=new{sheet=sheet,action=action,matched=hits.Count,changed=done.Count,dimensions=done.ToArray(),remaining=SheetDimensions(dr,a.ContainsKey("view")?Str(a,"view"):null).Select(DimRow).ToArray(),
+    note="remaining: the dimensions left, with their text positions NOW (others can move when one is deleted): take near_mm for the next delete from here. Unsaved until sw_save."};return true;}
    result=new{sheet=sheet,action=action,matched=hits.Count,changed=done.Count,dimensions=done.ToArray(),note="Unsaved until sw_save. Check with sw_preview."};return true;}
+  if(action=="notes"||action=="move_note"||action=="delete_note"){result=NoteAction(d,dr,sheet,action,a);return true;}
   if(action=="move_view"){var view=FindSheetView(dr,a);var p=(double[])view.Position;double[] np;
    if(a.ContainsKey("to_mm")){var t=MmPair(a,"to_mm");var o=(double[])view.GetOutline();np=new[]{p[0]+t[0]/1000-(o[0]+o[2])/2,p[1]+t[1]/1000-(o[1]+o[3])/2};}
    else if(a.ContainsKey("by_mm")){var b=MmPair(a,"by_mm");np=new[]{p[0]+b[0]/1000,p[1]+b[1]/1000};}
@@ -88,12 +93,17 @@ partial class Worker {
     if(!a.ContainsKey("auto_sheet_numbers")||Flag(a,"auto_sheet_numbers"))foreach(var n in notes){string raw=n.PropertyLinkedText;var m=System.Text.RegularExpressions.Regex.Match(raw,@"^(.*?)HOJA\s+\d+\s+DE\s+\d+",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
      if(m.Success){n.SetText(m.Groups[1].Value+"HOJA $PRP:\"SW-Current Sheet\" DE $PRP:\"SW-Total Sheets\"");log.Add("sheet numbers automatic: "+n.PropertyLinkedText);}}
     if(a.ContainsKey("fields"))foreach(var f in Items(a["fields"]).Cast<Dictionary<string,object>>()){string text=Str(f,"text");var p=MmPair(f,"position_mm");
-     if(notes.Any(n=>n.PropertyLinkedText.Replace("<FONT style=B>","")==text)){log.Add("already in format: "+text);continue;}
-     d.ClearSelection2(true);var nn=(INote)d.InsertNote(text);if(nn==null)throw new Exception("InsertNote failed for "+text);var an=(IAnnotation)nn.GetAnnotation();
-     if(an.OwnerType!=(int)swAnnotationOwner_e.swAnnotationOwner_DrawingTemplate)throw new Exception("The note did not land in the sheet format");
+     // v3.35 a field already in this sheet's format is MOVED / resized to the given position and height (re-run to fix a layout)
+     var old0=notes.FirstOrDefault(n=>n.PropertyLinkedText.Replace("<FONT style=B>","")==text);INote nn;IAnnotation an;bool moved=old0!=null;
+     if(moved){nn=old0;an=(IAnnotation)nn.GetAnnotation();}
+     else{d.ClearSelection2(true);nn=(INote)d.InsertNote(text);if(nn==null)throw new Exception("InsertNote failed for "+text);an=(IAnnotation)nn.GetAnnotation();
+      if(an.OwnerType!=(int)swAnnotationOwner_e.swAnnotationOwner_DrawingTemplate)throw new Exception("The note did not land in the sheet format");}
      an.SetPosition2(p[0]/1000,p[1]/1000,0);
      if(f.ContainsKey("style_from")){var src=notes.FirstOrDefault(n=>n.GetText().Contains(Str(f,"style_from")));if(src!=null)an.SetTextFormat(0,false,((IAnnotation)src.GetAnnotation()).GetTextFormat(0));}
-     log.Add("format field "+text+" = "+nn.GetText());}}
+     // v3.35 height_mm / bold: text size of the field, for small title-block cells (3.5 mm rows)
+     if(f.ContainsKey("height_mm")||f.ContainsKey("bold")){var tf=(ITextFormat)an.GetTextFormat(0);if(f.ContainsKey("height_mm"))tf.CharHeight=Num(f,"height_mm")/1000;if(f.ContainsKey("bold"))tf.Bold=Flag(f,"bold");
+      if(!an.SetTextFormat(0,false,tf))throw new Exception("Could not set the text size of "+text);}
+     log.Add((moved?"format field moved ":"format field ")+text+" = "+nn.GetText()+(f.ContainsKey("height_mm")?" ("+Math.Round(((ITextFormat)an.GetTextFormat(0)).CharHeight*1000,2)+" mm)":""));}}
    finally{d.ClearSelection2(true);dr.EditSheet();}
    if(fmtOut!=null){if(!((ISheet)dr.GetCurrentSheet()).SaveFormat(fmtOut))throw new Exception("SaveFormat failed: "+fmtOut);
     foreach(string s in names){dr.ActivateSheet(s);var sh=(ISheet)dr.GetCurrentSheet();sh.SetTemplateName(fmtOut);sh.ReloadTemplate(false);log.Add(s+" uses "+System.IO.Path.GetFileName(sh.GetTemplateName()));}
@@ -121,6 +131,14 @@ partial class Worker {
      if(texts!=null&&!texts.Contains((nt.GetText()??"").Trim()))continue;an.Color=col;nn++;hit.Add(nt.GetText());}}
    if(texts!=null&&nn==0)throw new Exception("No note on sheet "+sheet+" has exactly one of these texts: "+string.Join(", ",texts));
    d.GraphicsRedraw2();result=new{sheet=sheet,color=hex,dimensions=dims,notes=nn,notes_colored=texts!=null?hit.ToArray():null,note="An overridden value still shows magenta in SolidWorks; hide the value and use a prefix text instead. Unsaved until sw_save."};return true;}
-  throw new Exception("action: list, move_text, delete, move_view, title_text, title_fields, hide_construction, black or color");
+  // v3.39 zeros: trailing zeros of every dimension of the drawing (document option), 120.00 -> 120 as in the exercise PDFs
+  if(action=="zeros"){string tz=a.ContainsKey("trailing")?Str(a,"trailing"):"remove";
+   var map=new Dictionary<string,int>{{"smart",(int)swDetailingDimTrailingZero_e.swDimSmartTrailingZeroes},{"show",(int)swDetailingDimTrailingZero_e.swDimShowTrailingZeroes},{"remove",(int)swDetailingDimTrailingZero_e.swDimRemoveTrailingZeroes},{"standard",(int)swDetailingDimTrailingZero_e.swDimStandardTrailingZeroes}};
+   if(!map.ContainsKey(tz))throw new Exception("trailing: remove, show, smart or standard");
+   var ext=d.Extension;int key=(int)swUserPreferenceIntegerValue_e.swDetailingDimTrailingZero,opt=(int)swUserPreferenceOption_e.swDetailingNoOptionSpecified;
+   int before=ext.GetUserPreferenceInteger(key,opt);
+   if(!ext.SetUserPreferenceInteger(key,opt,map[tz]))throw new Exception("SolidWorks did not take the trailing-zeros option");
+   d.GraphicsRedraw2();result=new{trailing=tz,before=before,after=ext.GetUserPreferenceInteger(key,opt),note="Document option: every dimension of the drawing. Unsaved until sw_save."};return true;}
+  throw new Exception("action: list, move_text, delete, move_view, title_text, title_fields, hide_construction, black, color, notes, move_note, delete_note or zeros");
  }
 }

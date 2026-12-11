@@ -71,8 +71,9 @@ partial class Worker {
     try{
      // v3.7: entities described by the drawing ({component, find:{cylinder Ø / plane normal}}) become local points here
      args["entities"]=pre.ContainsKey(i)?pre[i]:((List<object>)args["entities"]).Select(o=>{var e=(Dictionary<string,object>)o;return (object)(e.ContainsKey("find")?ResolveFind(d,e):e);}).ToList();
-     var r=ExecuteOnDoc("add_mate",args,d);var pt=r.GetType();
-     mates.Add(new{index=i,name=label,mate=pt.GetProperty("mate").GetValue(r,null),error_code=pt.GetProperty("error_code").GetValue(r,null),is_warning=pt.GetProperty("is_warning").GetValue(r,null),moved_components=pt.GetProperty("moved_components").GetValue(r,null),snapped=pt.GetProperty("snapped")==null?null:pt.GetProperty("snapped").GetValue(r,null),ms=t.ElapsedMilliseconds,split_ms=pt.GetProperty("split_ms")==null?null:pt.GetProperty("split_ms").GetValue(r,null)});
+     // v3.27 a mate that expect (auto_expect) had to flip comes wrapped: unwrap it and say so in the list
+     double[] firstTry;var r=UnwrapMateResult(ExecuteOnDoc("add_mate",args,d),out firstTry);var pt=r.GetType();
+     mates.Add(new{index=i,name=label,mate=pt.GetProperty("mate").GetValue(r,null),error_code=pt.GetProperty("error_code").GetValue(r,null),is_warning=pt.GetProperty("is_warning").GetValue(r,null),moved_components=pt.GetProperty("moved_components").GetValue(r,null),snapped=pt.GetProperty("snapped")==null?null:pt.GetProperty("snapped").GetValue(r,null),flipped_for_expect=firstTry!=null,first_try_origin_mm=firstTry,ms=t.ElapsedMilliseconds,split_ms=pt.GetProperty("split_ms")==null?null:pt.GetProperty("split_ms").GetValue(r,null)});
      int code=Convert.ToInt32(pt.GetProperty("error_code").GetValue(r,null));bool warn=Convert.ToBoolean(pt.GetProperty("is_warning").GetValue(r,null));
      if(code!=0&&!warn){failures.Add(new{stage="mate",index=i,name=label,error="Mate creado con error "+code});if(stop)break;}
      else if(Flag(m,"suppressed")){string mn=Convert.ToString(pt.GetProperty("mate").GetValue(r,null));if(string.IsNullOrEmpty(mn))throw new Exception("add_mate no devolvió el nombre necesario para suprimir");

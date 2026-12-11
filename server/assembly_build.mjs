@@ -9,6 +9,8 @@ const text = v => typeof v === 'string' && v.trim().length > 0;
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const simpleFile = v => text(v) && !/[\\/:*?"<>|\x00-\x1f]/.test(v) && !/[. ]$/.test(v);
 const lengths = ['mm', 'cm', 'm', 'in'];
+// v3.27 expect.com[].coordinate_system "origin": the CM is read from the model origin (no coordinate system is created)
+const MODEL_ORIGIN = 'origin';
 const masses = ['g', 'kg', 'lb'];
 const mateCounts = { coincident: 2, concentric: 2, distance: 2, parallel: 2, perpendicular: 2, angle: 2, symmetric: 3, width: 4, screw: 2, tangent: 2 };
 
@@ -275,7 +277,10 @@ export function checkAssemblyPlan(plan) {
   for (const [i, cm] of (Array.isArray(ex.com) ? ex.com : []).entries()) {
     if (!object(cm) || !vector(cm.value) || !lengths.includes(cm.length_units)) { errors.push(`expect.com[${i}]: value y length_units requeridos`); continue; }
     const n = /^#[1-9]\d*$/.test(cm.coordinate_system) ? Number(cm.coordinate_system.slice(1)) : 0;
-    if (!csNames.has(cm.coordinate_system) && !(n >= 1 && n <= systems.length) && !(plan.auto_origins && n >= 1 && n <= ex.com.length && !systems.length)) errors.push(`expect.com[${i}]: coordinate_system desconocido ${cm.coordinate_system}`);
+    // v3.27 "origin" = the model origin (no coordinate system), unless coordinate_systems declares one named "origin"
+    if (cm.coordinate_system === MODEL_ORIGIN && !csNames.has(MODEL_ORIGIN)) continue;
+    if (!csNames.has(cm.coordinate_system) && !(n >= 1 && n <= systems.length) && !(plan.auto_origins && n >= 1 && n <= ex.com.length && !systems.length))
+      errors.push(`expect.com[${i}]: coordinate_system desconocido ${cm.coordinate_system}: usa "origin" (origen del modelo), "#n" (n-ésimo de coordinate_systems) o el name de un sistema declarado en coordinate_systems${systems.length ? ` (declarados: ${systems.map((s, k) => s?.name ?? '#' + (k + 1)).join(', ')})` : ' (no hay coordinate_systems en el plan)'}`);
   }
   if (ex.interferences_mm3 !== undefined && (!Array.isArray(ex.interferences_mm3) || ex.interferences_mm3.some(v => !finite(v) || v < 0))) errors.push('expect.interferences_mm3: array de volúmenes >= 0');
   // v3.8 (Codex review): symmetric and patterns are validated here, not after the components and mates were built
@@ -303,6 +308,10 @@ export function checkAssemblyPlan(plan) {
 // 180 degrees, the whole train at -X). With auto_expect every such mate without its own expect checks that the component it moves
 // stays at its position_mm (tolerance_mm, default 1); if not, the worker retries it flipped once. The moved component is the one
 // with fewer earlier mates (tie: the last entity), not fixed, with position_mm and without fit_box.
+// v3.27 what a mate flipped for its expect leaves in moved_components and in warnings (cohete C1: the batch used to read the
+// wrapper, got no mate name and rolled the whole build back although the flipped mate was right)
+const flippedInfo = m => m?.flipped_for_expect ? { flipped_for_expect: true, first_try_origin_mm: m.first_try_origin_mm ?? null } : {};
+const flippedWarning = (label, m) => `${label}: se volteó (flip) para que la pieza quede en su position_mm${Array.isArray(m.first_try_origin_mm) && m.first_try_origin_mm.length ? `; el primer lado la dejaba en [${m.first_try_origin_mm.join(', ')}] mm` : ''}. Pon ese flip en el plan para que no dependa del reintento.`;
 export function applyAutoExpect(plan) {
   if (!object(plan) || !plan.auto_expect || !Array.isArray(plan.mates) || !Array.isArray(plan.components)) return plan;
   const tol = object(plan.auto_expect) && finite(plan.auto_expect.tolerance_mm) ? plan.auto_expect.tolerance_mm : 1;
@@ -624,7 +633,11 @@ async function assemblyBuildOnce(args, { worker, signal, root } = {}) {
         // v3.8 defer_rebuild: one rebuild after the last mate instead of one per mate; every mate is still checked by name
         const r = await docCall('assembly_batch', { components: comps, mates: ms, stop_on_error: !args.continue_on_error, ...(args.defer_rebuild ? { defer_rebuild: true } : {}) });
         for (const c of r.components) components.set(c.id, c.component);
-        for (const m of r.mates) { moved.push({ index: m.index, name: m.name, moved_components: m.moved_components ?? [] }); if (m.snapped?.length) (checked.warnings ??= []).push(...m.snapped.map(s => `${m.name ?? 'mate ' + m.index}: ${s}`)); }
+        for (const m of r.mates) {
+          moved.push({ index: m.index, name: m.name, moved_components: m.moved_components ?? [], ...flippedInfo(m) });
+          if (m.snapped?.length) (checked.warnings ??= []).push(...m.snapped.map(s => `${m.name ?? 'mate ' + m.index}: ${s}`));
+          if (m.flipped_for_expect) (checked.warnings ??= []).push(flippedWarning(m.name ?? 'mate ' + m.index, m));
+        }
         timings.components = r.timings_ms.components; timings.mates = r.timings_ms.mates; timings.mates_preflight = r.timings_ms.preflight; verification.find_ms = r.timings_ms.find_ms; verification.mate_ms = r.mates.map(m => m.ms);
         // continue_on_error: a failed insert/mate may have left something behind that nobody verified
         for (const f of r.failures) failures.push({ index: f.index ?? null, name: f.name ?? f.id ?? null, error: f.error, stage: f.stage, outcome_unknown: true });
@@ -648,8 +661,10 @@ async function assemblyBuildOnce(args, { worker, signal, root } = {}) {
             for (const [j, e] of a.entities.entries()) if (e.find) a.entities[j] = await docCall('find_faces', { component: e.component, find: e.find, resolve: true });
             for (const k of ['distance_mm', 'angle_deg', 'pitch_mm', 'lock_rotation']) if (m[k] !== undefined) a[k] = m[k];
             if (m.expect) a.expect = { ...m.expect, component: components.get(m.expect.component) };
-            const r = await docCall('add_mate', a);
-            moved.push({ ...currentMate, moved_components: r.moved_components ?? [] });
+            // v3.27 a mate flipped for its expect comes wrapped {flipped_for_expect, first_try_origin_mm, mate_result}
+            const r0 = await docCall('add_mate', a), r = r0?.mate_result ?? r0, flip = flippedInfo(r0);
+            moved.push({ ...currentMate, moved_components: r.moved_components ?? [], ...flip });
+            if (flip.flipped_for_expect) (checked.warnings ??= []).push(flippedWarning(m.name ?? 'mate ' + index, flip));
             if (r.snapped?.length) (checked.warnings ??= []).push(...r.snapped.map(s => `${m.name ?? 'mate ' + index}: ${s}`));
             if (r.error_code && !r.is_warning) throw new Error(`Mate creado con error ${r.error_code}`);
             if (m.suppressed) {
@@ -700,13 +715,14 @@ async function assemblyBuildOnce(args, { worker, signal, root } = {}) {
     });
     // v3.7 auto_origins: the drawing gives each CM but not where its origin is -> find_origin for all of them at once and create
     // the systems (#1, #2... in the order of expect.com), so one call builds, places the origins and verifies.
-    if ((args.auto_origins ?? plan.auto_origins) && plan.expect?.com?.length && !(plan.coordinate_systems ?? []).length) await timed('auto_origins', async () => {
+    const autoComs = (plan.expect?.com ?? []).filter(c => c.coordinate_system !== MODEL_ORIGIN);
+    if ((args.auto_origins ?? plan.auto_origins) && autoComs.length && !(plan.coordinate_systems ?? []).length) await timed('auto_origins', async () => {
       const { findOrigin } = await import('./find_origin.mjs');
-      // v3.7 review: units of EACH CM (not the first one for all)
-      const units = plan.expect.com.map(c => c.length_units ?? 'in');
-      const r = await findOrigin({ document_id, center_of_mass: plan.expect.com.map(c => c.value), length_units: units, create: true, accept_ambiguous: true, mass_units: plan.expect.mass?.units }, { worker: { call: (op, a) => worker.call(op, a, { signal }) } });
+      // v3.7 review: units of EACH CM (not the first one for all); v3.27 the ones at "origin" need no system
+      const units = autoComs.map(c => c.length_units ?? 'in');
+      const r = await findOrigin({ document_id, center_of_mass: autoComs.map(c => c.value), length_units: units, create: true, accept_ambiguous: true, mass_units: plan.expect.mass?.units }, { worker: { call: (op, a) => worker.call(op, a, { signal }) } });
       verification.auto_origins = r.results.map(x => ({ source: x.best.source, point_mm: x.best.point_mm, x_axis: x.best.x_axis, y_axis: x.best.y_axis, error: x.best.error, runner_up_error: x.runner_up_error, coordinate_system: x.created?.coordinate_system }));
-      r.results.forEach((x, i) => { if (x.created?.coordinate_system) systems.set(plan.expect.com[i].coordinate_system, x.created.coordinate_system); });
+      r.results.forEach((x, i) => { if (x.created?.coordinate_system) systems.set(autoComs[i].coordinate_system, x.created.coordinate_system); });
       r.results.forEach((x, i) => { if (x.runner_up_error !== null && x.runner_up_error - x.best.error < 0.001) checked.warnings.push(`Origen ${i + 1}: el segundo candidato está muy cerca (${x.runner_up_error}); confirma con el plano dónde está dibujado`); });
     });
     if (plan.units) await timed('units', () => docCall('document_units', { action: 'set', ...Object.fromEntries(['mass_length', 'mass', 'volume', 'decimals'].map(k => [k, plan.units[k]])) }));
@@ -751,8 +767,9 @@ async function assemblyBuildOnce(args, { worker, signal, root } = {}) {
       const ex = plan.expect ?? {}, mass = ex.mass;
       const requests = ex.com?.length ? ex.com : [null];
       for (const cm of requests) {
-        const coordinate_system = cm ? systems.get(cm.coordinate_system) : undefined;
-        if (cm && !coordinate_system) throw new Error(`Sistema no creado: ${cm.coordinate_system}`);
+        const atOrigin = cm && cm.coordinate_system === MODEL_ORIGIN && !systems.has(MODEL_ORIGIN);
+        const coordinate_system = cm && !atOrigin ? systems.get(cm.coordinate_system) : undefined;
+        if (cm && !atOrigin && !coordinate_system) throw new Error(`Sistema no creado: ${cm.coordinate_system}`);
         const tm0 = performance.now();
         const r = await docCall('mass_check', { mass_units: mass?.units ?? 'g', length_units: cm?.length_units ?? 'mm', mass_tolerance_percent: pct, com_tolerance_percent: pct, ...(coordinate_system ? { coordinate_system } : {}) });
         r.call_ms = Math.round(performance.now() - tm0);
@@ -761,7 +778,7 @@ async function assemblyBuildOnce(args, { worker, signal, root } = {}) {
         if (r.units?.mass !== (mass?.units ?? 'g') || r.units?.length !== (cm?.length_units ?? 'mm')) differences.push({ quantity: 'mass_check_units', actual: r.units ?? null });
         if (mass) compare('mass', r.mass, mass.value);
         if (cm) {
-          if (r.coordinate_system !== coordinate_system) differences.push({ quantity: 'coordinate_system', expected: coordinate_system, actual: r.coordinate_system });
+          if (r.coordinate_system !== (atOrigin ? 'model origin' : coordinate_system)) differences.push({ quantity: 'coordinate_system', expected: atOrigin ? 'model origin' : coordinate_system, actual: r.coordinate_system });
           cm.value.forEach((v, k) => compare(`com.${cm.coordinate_system}.${'xyz'[k]}`, r.center_of_mass?.[k], v, 0.05 / ({ mm: 1, cm: 10, m: 1000, in: 25.4 }[cm.length_units])));
         }
         const unknown = r.exam_check?.blockers?.filter(b => /UNKNOWN|add up|OVERRIDE/i.test(b)) ?? [];
@@ -780,7 +797,7 @@ async function assemblyBuildOnce(args, { worker, signal, root } = {}) {
     // v3.7: if mass/CM differ, ask mass_check with the drawing values for its causes (units, origin, axes, missing part, density)
     if (differences.some(d => d.quantity === 'mass' || String(d.quantity).startsWith('com.'))) try {
       const ex = plan.expect ?? {}, cm = ex.com?.[0];
-      const r = await docCall('mass_check', { mass_units: ex.mass?.units ?? 'g', length_units: cm?.length_units ?? 'mm', ...(cm ? { coordinate_system: systems.get(cm.coordinate_system) } : {}),
+      const r = await docCall('mass_check', { mass_units: ex.mass?.units ?? 'g', length_units: cm?.length_units ?? 'mm', ...(cm && systems.has(cm.coordinate_system) ? { coordinate_system: systems.get(cm.coordinate_system) } : {}),
         reference: { ...(ex.mass ? { mass: ex.mass.value } : {}), ...(cm ? { center_of_mass: cm.value } : {}) } });
       suspects.push({ mass_or_com: true, causes: r.comparison?.causes ?? r.causes ?? [], notes: r.notes ?? [] });
     } catch (e) { suspects.push({ mass_or_com: true, error: e.message }); }

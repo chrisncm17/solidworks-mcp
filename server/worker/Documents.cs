@@ -17,6 +17,9 @@ partial class Worker {
   if(path==null&&Directory.Exists(Path.Combine(Root,"copies"))){var found=Directory.GetDirectories(Path.Combine(Root,"copies")).Select(dir=>Path.Combine(dir,name)).Where(File.Exists).ToArray();
    path=found.Length==1?found[0]:found.FirstOrDefault(p=>sw.GetOpenDocumentByName(p)!=null);
    if(path==null&&found.Length>1)throw new Exception("Several copies have that name and none is open: "+string.Join(", ",found));}
+  // v3.43 a part kept beside its drawings in drawings\<folder> (the exercise parts in "Planos chapa UTP"): the one with that name, or the open one
+  if(path==null&&Directory.Exists(Path.Combine(Root,"drawings"))){var found=Directory.GetDirectories(Path.Combine(Root,"drawings")).Select(dir=>Path.Combine(dir,name)).Where(File.Exists).ToArray();
+   path=found.Length==1?found[0]:found.FirstOrDefault(p=>sw.GetOpenDocumentByName(p)!=null);}
   path=path??Path.Combine(Root,name);if(!File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0||!InsideRoot(path))throw new Exception("Managed document is missing or linked");return path;
  }
  static IModelDoc2 OpenNative(string path){

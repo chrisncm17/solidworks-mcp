@@ -15,7 +15,7 @@ using SolidWorks.Interop.swconst;
 partial class Worker {
  static Dictionary<string,SheetDim> DimIndex(IDrawingDoc dr){
   var r=new Dictionary<string,SheetDim>();var n=new Dictionary<string,int>();
-  foreach(var x in SheetDimensions(dr,null)){int i;n.TryGetValue(x.View.Name,out i);n[x.View.Name]=i+1;r[x.View.Name+"#"+i]=x;}
+  foreach(var x in SheetDimensions(dr,null)){try{if(((IAnnotation)x.Dd.GetAnnotation()).Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden)continue;}catch{}int i;n.TryGetValue(x.View.Name,out i);n[x.View.Name]=i+1;r[x.View.Name+"#"+i]=x;}
   return r;
  }
  static double Mm(double m){return Math.Round(m*1000,3);}
@@ -56,6 +56,12 @@ partial class Worker {
    if(an.OwnerType==(int)swAnnotationOwner_e.swAnnotationOwner_DrawingTemplate||nt.IsBomBalloon())continue;
    var e=nt.GetExtent() as double[];if(e==null||e.Length<6)continue;
    r.Add(new{text=nt.GetText(),box=new[]{Mm(Math.Min(e[0],e[3])),Mm(Math.Min(e[1],e[4])),Mm(Math.Max(e[0],e[3])),Mm(Math.Max(e[1],e[4]))}});}
+  // v3.38 tables (bend table, cut list, BOM...) are obstacles too: dimensions must not land on them
+  foreach(var v in views)foreach(var o in (object[])v.GetTableAnnotations()??new object[0]){var t=o as ITableAnnotation;if(t==null||t.Type==(int)swTableAnnotationType_e.swTableAnnotation_TitleBlock)continue;
+   try{var an=t.GetAnnotation() as IAnnotation;var p=an==null?null:an.GetPosition() as double[];if(p==null)continue;
+    double tw=Enumerable.Range(0,t.ColumnCount).Sum(i=>t.GetColumnWidth(i)),th=Enumerable.Range(0,t.RowCount).Sum(i=>t.GetRowHeight(i));int at=t.AnchorType;
+    double x0=at==2||at==4?p[0]-tw:p[0],y1=at==3||at==4?p[1]+th:p[1];
+    r.Add(new{text="tabla",box=new[]{Mm(x0),Mm(y1-th),Mm(x0+tw),Mm(y1)}});}catch{}}
   return r;
  }
  // the image on the sheet of the model X, Y and Z axes (z of the image = towards the viewer)
@@ -121,7 +127,9 @@ partial class Worker {
   var o=v.GetOutline() as double[];var rd=v.ReferencedDocument as IModelDoc2;double[][] axes=null;try{axes=ViewAxes(v);}catch{}
   double[] origin=null;try{var s0=ModelToSheet(v,new double[]{0,0,0});origin=new[]{Mm(s0[0]),Mm(s0[1])};}catch{}
   bool section=v.Type==(int)swDrawingViewTypes_e.swDrawingSectionView;
-  return new{name=v.Name,scale=v.ScaleDecimal,outline_mm=o==null?null:new[]{Mm(o[0]),Mm(o[1]),Mm(o[2]),Mm(o[3])},axes=axes,origin_mm=origin,section=section,hatches=section?ViewHatches(v):null,model=rd==null?null:rd.GetPathName(),model_type=rd==null?0:rd.GetType()};
+  // v3.38 the flat pattern of a sheet metal part (vista desplegada): its own drawing, dimensioned apart from the folded views
+  bool flat=false;try{flat=v.IsFlatPatternView();}catch{}
+  return new{name=v.Name,scale=v.ScaleDecimal,outline_mm=o==null?null:new[]{Mm(o[0]),Mm(o[1]),Mm(o[2]),Mm(o[3])},axes=axes,origin_mm=origin,section=section,flat=flat,hatches=section?ViewHatches(v):null,model=rd==null?null:rd.GetPathName(),model_type=rd==null?0:rd.GetType()};
  }
  // what a section fills its cut faces with: no rows, or a pattern that draws nothing, is a section that does not say what is solid
  static object[] ViewHatches(IView v){
@@ -191,7 +199,17 @@ partial class Worker {
     string key=string.Join("|",new[]{Math.Abs(ax[0]),Math.Abs(ax[1]),Math.Abs(ax[2]),foot[0],foot[1],foot[2],c[6]}.Select(x=>Math.Round(x*1e4).ToString()));
     if(!groups.ContainsKey(key))groups[key]=new List<double[]>();groups[key].Add(new[]{Math.Abs(uv[1]-uv[0]),c[6],ax[0],ax[1],ax[2],onAxis[0],onAxis[1],onAxis[2],Math.Abs(uv[3]-uv[2])});}}
   var holes=groups.Values.Where(g=>g.Sum(r=>r[0])>=1.5*Math.PI).Select(g=>{var r=g[0];return new{diameter_mm=Math.Round(r[1]*2000,3),axis=new[]{Math.Round(r[2],4),Math.Round(r[3],4),Math.Round(r[4],4)},point_mm=new[]{Mm(r[5]),Mm(r[6]),Mm(r[7])},length_mm=Mm(g.Max(x=>x[8]))};}).ToArray();
-  var feats=new List<object>();
+  var feats=new List<object>();var chamfers=new List<object>();
+  // v3.41 each chamfer feature: how many chamfers it made (a flat face each; a cone per axis, whatever pieces it came in) and its sizes, for "4 X 2 X 45°"
+  for(var f=rd.FirstFeature() as IFeature;f!=null;f=f.GetNextFeature() as IFeature){if(f.GetTypeName2()!="Chamfer")continue;
+   var supC=f.IsSuppressed2((int)swInConfigurationOpts_e.swThisConfiguration,null) as bool[];if(supC!=null&&supC.Length>0&&supC[0])continue;
+   int flats=0;var axes=new HashSet<string>();
+   foreach(var fo in (object[])f.GetFaces()??new object[0]){var fc=fo as IFace2;if(fc==null)continue;var su=(ISurface)fc.GetSurface();
+    if(su.IsCone()){var c=(double[])su.ConeParams;axes.Add(string.Join("|",new[]{c[0],c[1],c[2],Math.Abs(c[3]),Math.Abs(c[4]),Math.Abs(c[5])}.Select(x=>Math.Round(x*1e4).ToString())));}else flats++;}
+   var lens=new List<double>();double? angle=null;
+   for(var dd=f.GetFirstDisplayDimension() as IDisplayDimension;dd!=null;dd=f.GetNextDisplayDimension(dd) as IDisplayDimension){var dm=dd.GetDimension2(0) as IDimension;if(dm==null)continue;
+    if(dm.GetType()==(int)swDimensionParamType_e.swDimensionParamTypeDoubleAngular)angle=Math.Round(dm.SystemValue*180/Math.PI,3);else lens.Add(Mm(dm.SystemValue));}
+   chamfers.Add(new{name=f.Name,count=flats+axes.Count,lengths_mm=lens.ToArray(),angle_deg=angle});}
   for(var f=rd.FirstFeature() as IFeature;f!=null;f=f.GetNextFeature() as IFeature){string ty=f.GetTypeName2();if(!HollowTypes.Contains(ty))continue;
    // the same type name serves extruded bosses and cuts
    var ex=f.GetDefinition() as IExtrudeFeatureData2;if(ex!=null&&(ex.IsBossFeature()||ex.IsBaseExtrude()))continue;
@@ -199,7 +217,7 @@ partial class Worker {
    double[] box=null;foreach(var fo in (object[])f.GetFaces()??new object[0]){var fc=fo as IFace2;var b=fc==null?null:fc.GetBox() as double[];if(b==null)continue;if(box==null)box=(double[])b.Clone();else for(int i=0;i<3;i++){box[i]=Math.Min(box[i],b[i]);box[i+3]=Math.Max(box[i+3],b[i+3]);}}
    var sks=new List<string>();for(var s=f.GetFirstSubFeature() as IFeature;s!=null;s=s.GetNextSubFeature() as IFeature)if(s.GetTypeName2()=="ProfileFeature")sks.Add(s.Name);
    feats.Add(new{name=f.Name,type=ty,sketches=sks.ToArray(),center_mm=box==null?null:new[]{Mm((box[0]+box[3])/2),Mm((box[1]+box[4])/2),Mm((box[2]+box[5])/2)}});}
-  return new{holes=holes,features=feats.ToArray()};
+  return new{holes=holes,features=feats.ToArray(),chamfers=chamfers.ToArray()};
  }
  static bool TryDimLayout(string op,Dictionary<string,object> a,IModelDoc2 d,out object result){
   result=null;if(op!="drawing_dim_geometry"&&op!="drawing_dim_apply"&&op!="drawing_dim_insert"&&op!="drawing_dim_shapes"&&op!="drawing_part_hollows"&&op!="drawing_part_sizes")return false;
@@ -233,10 +251,13 @@ partial class Worker {
    foreach(var kv in DimIndex(dr)){try{rows.Add(DimGeometry(kv.Key,kv.Value,unmarked));}catch{unreadable++;}}
    result=new{sheet=sheet,active_sheet=active,sheets=names,sheet_mm=new[]{Math.Round(w,1),Math.Round(h,1)},title_block_mm=TitleBlockZone(dr,w,h),views=views,notes=LooseNotes(dr),dimensions=rows.ToArray(),unreadable=unreadable};
    return true;}
-  var index=DimIndex(dr);var moved=new List<string>();var deleted=new List<string>();var missed=new List<string>();var viewsMoved=new List<string>();var textsSet=new List<string>();
+  var index=DimIndex(dr);var moved=new List<string>();var deleted=new List<string>();var missed=new List<string>();var hiddenIds=new List<string>();var viewsMoved=new List<string>();var textsSet=new List<string>();
   if(a.ContainsKey("deletes"))foreach(var o in Items(a["deletes"])){string id=Convert.ToString(o);SheetDim x;
    if(!index.TryGetValue(id,out x)){missed.Add(id);continue;}
-   d.ClearSelection2(true);if(((IAnnotation)x.Dd.GetAnnotation()).Select3(false,null)&&d.Extension.DeleteSelection2(0))deleted.Add(id);else missed.Add(id);}
+   d.ClearSelection2(true);if(((IAnnotation)x.Dd.GetAnnotation()).Select3(false,null)&&d.Extension.DeleteSelection2(0))deleted.Add(id);
+   // v3.44 a dimension SolidWorks will not select (e.g. the Overall width/Depth of a forming tool such as a louver) is hidden instead
+   else{bool hid=false;try{var an=(IAnnotation)x.Dd.GetAnnotation();an.Visible=(int)swAnnotationVisibilityState_e.swAnnotationHidden;hid=an.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden;}catch{}
+    if(hid)hiddenIds.Add(id);else missed.Add(id);}}
   d.ClearSelection2(true);
   if(a.ContainsKey("moves"))foreach(var o in Items(a["moves"]).Cast<Dictionary<string,object>>()){string id=Str(o,"id");SheetDim x;var p=MmPair(o,"pos");
    if(index.TryGetValue(id,out x)&&((IAnnotation)x.Dd.GetAnnotation()).SetPosition2(p[0]/1000,p[1]/1000,0)){moved.Add(id);
@@ -258,7 +279,7 @@ partial class Worker {
   d.EditRebuild3();d.GraphicsRedraw2();
   // v3.17 SolidWorks cuts the hatching of a section around the dimensions that lay on it when they came, and it stays cut after they leave: EditRebuild3 does not draw it again, this does
   if(Flag(a,"rebuild")){d.ForceRebuild3(false);d.GraphicsRedraw2();}
-  result=new{sheet=sheet,moved=moved.Count,deleted=deleted.ToArray(),views_moved=viewsMoved.ToArray(),texts=textsSet.ToArray(),missed=missed.ToArray(),note="Unsaved until sw_save."};
+  result=new{sheet=sheet,moved=moved.Count,deleted=deleted.ToArray(),views_moved=viewsMoved.ToArray(),texts=textsSet.ToArray(),missed=missed.ToArray(),hidden=hiddenIds.ToArray(),note="Unsaved until sw_save."};
   return true;
  }
 }

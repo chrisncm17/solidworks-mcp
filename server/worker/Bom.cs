@@ -19,6 +19,25 @@ partial class Worker {
     var b=(IBomTableAnnotation)t;var bf=b.BomFeature;string key=bf==null?Guid.NewGuid().ToString():((IFeature)bf.GetFeature()).Name;if(seen.Add(key))r.Add(b);}}
   return r;
  }
+ // v3.34 weldment cut-list tables (Tabla de lista de cortes) of part views, each once
+ static List<IWeldmentCutListAnnotation> CutListTables(IDrawingDoc dr){
+  var r=new List<IWeldmentCutListAnnotation>();var seen=new HashSet<string>();
+  foreach(var sheet in (object[])dr.GetViews()??new object[0])foreach(var vo in (object[])sheet??new object[0]){var v=vo as IView;if(v==null)continue;
+   foreach(var o in (object[])v.GetTableAnnotations()??new object[0]){var t=o as ITableAnnotation;if(t==null||t.Type!=(int)swTableAnnotationType_e.swTableAnnotation_WeldmentCutList)continue;
+    var w=(IWeldmentCutListAnnotation)t;string key=CutListName(w)??Guid.NewGuid().ToString();if(seen.Add(key))r.Add(w);}}
+  return r;
+ }
+ static string CutListName(IWeldmentCutListAnnotation w){try{var f=w.WeldmentCutListFeature;return f==null?null:((IFeature)f.GetFeature()).Name;}catch{return null;}}
+ static object CutListInfo(IWeldmentCutListAnnotation w){
+  var t=(ITableAnnotation)w;var header=Enumerable.Range(0,t.ColumnCount).Select(c=>Plain(t.get_DisplayedText(0,c))).ToArray();
+  var rows=Enumerable.Range(1,Math.Max(0,t.RowCount-1)).Select(r=>new{row=r,cells=Enumerable.Range(0,t.ColumnCount).Select(c=>Plain(t.get_DisplayedText(r,c))).ToArray()}).ToArray();
+  return new{name=CutListName(w),columns=header,rows=rows,layout=BomLayout(t)};
+ }
+ static string DefaultCutListTemplate(){
+  string exe=sw.GetExecutablePath();string root=exe.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)?Path.GetDirectoryName(exe):exe;
+  foreach(var lang in new[]{"english","spanish"}){var p=Path.Combine(root,"lang",lang,"cut list.sldwldtbt");if(File.Exists(p))return p;}
+  throw new Exception("No cut list table template found; pass template (absolute .sldwldtbt)");
+ }
  static string Plain(string x){return x==null?null:System.Text.RegularExpressions.Regex.Replace(x,"<[^>]+>","").Trim();}
  static object BomInfo(IBomTableAnnotation b){
   var t=(ITableAnnotation)b;var rows=new List<object>();var header=new List<string>();
@@ -26,7 +45,7 @@ partial class Worker {
   for(int rI=1;rI<t.RowCount;rI++){string item="",part="";var paths=(object[])b.GetModelPathNames(rI,out item,out part)??new object[0];
    rows.Add(new{row=rI,cells=Enumerable.Range(0,t.ColumnCount).Select(cI=>Plain(t.get_DisplayedText(rI,cI))).ToArray(),item_number=item,part_number=part,files=paths.Select(p=>Path.GetFileName(Convert.ToString(p))).Distinct().ToArray()});}
   var feat=b.BomFeature;
-  return new{name=feat==null?null:((IFeature)feat.GetFeature()).Name,model=feat==null?null:Path.GetFileName(feat.GetReferencedModelName()),configuration=feat==null?null:feat.Configuration,columns=header.ToArray(),rows=rows.ToArray(),custom_properties=Enumerable.Range(0,t.ColumnCount).Select(cI=>b.GetColumnCustomProperty(cI)).ToArray()};
+  return new{name=feat==null?null:((IFeature)feat.GetFeature()).Name,model=feat==null?null:Path.GetFileName(feat.GetReferencedModelName()),configuration=feat==null?null:feat.Configuration,columns=header.ToArray(),rows=rows.ToArray(),custom_properties=Enumerable.Range(0,t.ColumnCount).Select(cI=>b.GetColumnCustomProperty(cI)).ToArray(),layout=BomLayout(t)};
  }
  static IView AssemblyView(IDrawingDoc dr,Dictionary<string,object>a){
   var views=SheetViews(dr);IView v;
@@ -46,7 +65,49 @@ partial class Worker {
   if(d.GetType()!=3)throw new Exception(op+" needs a managed drawing (.SLDDRW)");var dr=(IDrawingDoc)d;
   if(op=="bom"){
    string action=Str(a,"action");
-   if(action=="read"){result=new{boms=BomTables(dr).Select(BomInfo).ToArray()};return true;}
+   if(action=="read"){result=new{boms=BomTables(dr).Select(BomInfo).ToArray(),cut_lists=CutListTables(dr).Select(CutListInfo).ToArray()};return true;}
+   if(action=="format"){result=BomFormat(d,dr,a);return true;}
+   // v3.36 delete: removes one table (BOM or weldment cut list) by the name sw_bom read gives
+   if(action=="delete"){string tn=Str(a,"bom");ITableAnnotation tt=null;
+    foreach(var b in BomTables(dr))if(BomName(b)==tn)tt=(ITableAnnotation)b;
+    if(tt==null)foreach(var w in CutListTables(dr))if(CutListName(w)==tn)tt=(ITableAnnotation)w;
+    if(tt==null)throw new Exception("Table not found: "+tn+" (have: "+string.Join(", ",BomTables(dr).Select(BomName).Concat(CutListTables(dr).Select(CutListName)))+")");
+    var tan=tt.GetAnnotation() as IAnnotation;d.ClearSelection2(true);bool ok=tan!=null&&tan.Select3(false,null)&&d.Extension.DeleteSelection2(0);d.ClearSelection2(true);d.EditRebuild3();
+    bool still=BomTables(dr).Any(b=>BomName(b)==tn)||CutListTables(dr).Any(w=>CutListName(w)==tn);
+    if(!ok||still)throw new Exception("SolidWorks did not delete table "+tn);
+    d.SetSaveFlag();result=new{deleted_table=tn,boms=BomTables(dr).Select(BomInfo).ToArray(),cut_lists=CutListTables(dr).Select(CutListInfo).ToArray(),note="Unsaved until sw_save."};return true;}
+   if(action=="cut_list"){
+    // v3.34 weldment cut-list table on a part view (InsertWeldmentTable); default template: english "cut list" (ITEM NO., QTY., DESCRIPTION, LENGTH)
+    var pv=SheetViews(dr);IView wv;
+    if(a.ContainsKey("view")){wv=pv.FirstOrDefault(q=>q.GetName2()==Str(a,"view"));if(wv==null)throw new Exception("View not found: "+Str(a,"view")+" (have: "+string.Join(", ",pv.Select(q=>q.GetName2()))+")");}
+    else wv=pv.FirstOrDefault(q=>{var m=q.ReferencedDocument as IModelDoc2;return m!=null&&m.GetType()==1;});
+    if(wv==null)throw new Exception("No view of a part on the active sheet");
+    var wm=wv.ReferencedDocument as IModelDoc2;if(wm==null||wm.GetType()!=1)throw new Exception("View "+wv.GetName2()+" does not show a part");
+    string wtpl=a.ContainsKey("template")?Str(a,"template"):DefaultCutListTemplate();
+    if(!Path.IsPathRooted(wtpl)||!File.Exists(wtpl)||!wtpl.EndsWith(".sldwldtbt",StringComparison.OrdinalIgnoreCase))throw new Exception("template must be an existing absolute .sldwldtbt");
+    double wx=0,wy=0;bool wAnchor=Flag(a,"use_format_anchor");
+    if(a.ContainsKey("position_mm")){var p=Items(a["position_mm"]).Select(Convert.ToDouble).ToArray();wx=p[0]/1000;wy=p[1]/1000;}
+    else if(!wAnchor){var sh=(ISheet)dr.GetCurrentSheet();double sw0=0,sh0=0;sh.GetSize(ref sw0,ref sh0);wx=0.02;wy=sh0-0.02;}
+    int wBefore=CutListTables(dr).Count;
+    // v3.35 the part's cut list is brought up to date first (a stale cut list makes InsertWeldmentTable return null), then the
+    // view's configuration is tried, and if SolidWorks refuses it, every configuration of the part (e.g. Predeterminado<Como soldada>)
+    int cutItems=0;var folders=new List<string>();
+    for(var f=(IFeature)wm.FirstFeature();f!=null;f=(IFeature)f.GetNextFeature()){if(f.GetTypeName2()!="SolidBodyFolder")continue;
+     try{var bf=(IBodyFolder)f.GetSpecificFeature2();bf.SetAutomaticCutList(true);bf.UpdateCutList();}catch{}
+     for(var sf=(IFeature)f.GetFirstSubFeature();sf!=null;sf=(IFeature)sf.GetNextSubFeature())if(sf.GetTypeName2()=="CutListFolder"){cutItems++;folders.Add(sf.Name);}}
+    if(cutItems==0)throw new Exception("The part "+Path.GetFileName(wm.GetPathName())+" has no cut-list items (it is not a weldment, or its cut list was never built); sw_weldment cut_list shows it");
+    d.ForceRebuild3(false);dr.ActivateView(wv.GetName2());
+    var cfgs=new List<string>{wv.ReferencedConfiguration};foreach(string c in (string[])wm.GetConfigurationNames()??new string[0])if(!cfgs.Contains(c))cfgs.Add(c);
+    IWeldmentCutListAnnotation wt=null;string wCfg=null;
+    foreach(var c in cfgs){wt=wv.InsertWeldmentTable(wAnchor,wx,wy,(int)swBOMConfigurationAnchorType_e.swBOMConfigurationAnchor_TopLeft,c,wtpl) as IWeldmentCutListAnnotation;if(wt!=null){wCfg=c;break;}}
+    if(wt==null)throw new Exception("Cut list table insertion failed on view "+wv.GetName2()+" (configurations tried: "+string.Join(", ",cfgs)+"; cut-list items in the part: "+cutItems+", template "+Path.GetFileName(wtpl)+")");
+    d.EditRebuild3();var wtb=(ITableAnnotation)wt;
+    if(a.ContainsKey("anchor")&&Str(a,"anchor")=="top_right"&&a.ContainsKey("position_mm")){double tw2=0;for(int ci=0;ci<wtb.ColumnCount;ci++)tw2+=wtb.GetColumnWidth(ci);
+     var ann=(IAnnotation)wtb.GetAnnotation();if(!ann.SetPosition2(wx-tw2,wy,0))throw new Exception("Could not move the cut list table to its top-right anchor");d.EditRebuild3();}
+    d.SetSaveFlag();
+    result=new{cut_list=CutListInfo(wt),view=wv.GetName2(),configuration=wCfg,cut_list_folders=folders.ToArray(),template=wtpl,tables_before=wBefore,tables_now=CutListTables(dr).Count,
+     note="Cells come from the cut-list item properties (sw_weldment cut_list_props sets DESCRIPTION/LENGTH of plates). sw_bom format {bom: its name} sets text height, widths and position. Unsaved until sw_save."};
+    return true;}
    var v=AssemblyView(dr,a);
    string type=a.ContainsKey("type")?Str(a,"type"):"top_level";
    int bt=type=="parts_only"?(int)swBomType_e.swBomType_PartsOnly:type=="indented"?(int)swBomType_e.swBomType_Indented:(int)swBomType_e.swBomType_TopLevelOnly;

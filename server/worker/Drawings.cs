@@ -43,11 +43,14 @@ partial class Worker {
   }
   if(action=="section"){result=SectionView(a,d,dr);return true;}
   if(action=="detail"){result=DetailView(a,d,dr);return true;}
+  if(action=="auxiliary"){result=AuxiliaryView(a,d,dr);return true;}
   // action == set: one view on one sheet
   string sheet=Str(a,"sheet"),viewName=Str(a,"view");
   if(!((string[])dr.GetSheetNames()).Contains(sheet))throw new Exception("Sheet not found: "+sheet);
   dr.ActivateSheet(sheet);var view=SheetViews(dr).FirstOrDefault(x=>x.Name==viewName);if(view==null)throw new Exception("View not found on "+sheet+": "+viewName);
   if(a.ContainsKey("scale")){double s=Num(a,"scale");view.UseSheetScale=0;view.ScaleDecimal=s;}
+  // v3.38 rotate_deg: the view turns in the sheet plane (IView.Angle, radians, counter-clockwise)
+  if(a.ContainsKey("rotate_deg")){view.Angle=Num(a,"rotate_deg")*Math.PI/180;}
   if(a.ContainsKey("display")){string disp=Str(a,"display");
    // In drawings "shaded with edges" is mode 3 (swSHADED) with Edges=true; mode 7 is accepted but ignored.
    int mode=disp=="shaded"?(int)swDisplayMode_e.swSHADED:disp=="hidden_lines_removed"?(int)swDisplayMode_e.swHIDDEN:disp=="hidden_greyed"?(int)swDisplayMode_e.swHIDDEN_GREYED:(int)swDisplayMode_e.swWIREFRAME;

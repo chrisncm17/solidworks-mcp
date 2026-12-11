@@ -27,13 +27,14 @@ def main(a):
             d.text((x + 8, y + 6), f'Pagina {num}', fill='white')
             d.rectangle([x, y + 30, x + im.width, y + 30 + im.height], outline=(150, 150, 150))
         path = os.path.join(a['out'], f'contacto_{uuid.uuid4().hex[:8]}_{chunk[0]["page"]}-{chunk[-1]["page"]}.png')
-        sheet.save(path, 'PNG')
+        sheet.save(path, 'PNG', compress_level=1)
         sheets.append(dict(path=path, pages=[c['page'] for c in chunk]))
     return dict(sheets=sheets)
 
 
-try:
-    print(json.dumps(main(json.loads(sys.argv[1]))))
-except Exception as e:
-    print(str(e), file=sys.stderr)
-    sys.exit(1)
+if __name__ == '__main__':
+    try:
+        print(json.dumps(main(json.loads(sys.argv[1]))))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(1)

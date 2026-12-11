@@ -4,7 +4,7 @@
 export const FEATURE_TAB = new Set([
   'extrude', 'extrude_edit', 'cut', 'create_cylinder', 'revolve', 'loft', 'sweep', 'boundary', 'shell', 'chamfer',
   'linear_pattern', 'circular_pattern', 'mirror', 'hole_wizard', 'rib', 'draft', 'dome', 'wrap', 'combine', 'thread',
-  'part_build', 'part_flex', 'sheet_metal', 'scale_uniform', 'move_body',
+  'part_build', 'part_flex', 'sheet_metal', 'scale_uniform', 'move_body', 'weldment',
 ]);
 const surfacesOnly = new Set();
 const reply = (ok, body) => ({ isError: !ok, content: [{ type: 'text', text: JSON.stringify(ok ? { ok, result: body } : { ok, error: body }) }] });

@@ -1,6 +1,6 @@
 # Tools
 
-126 tools. Generated from `server/tools.mjs` by `npm run tools` - do not edit by hand.
+129 tools. Generated from `server/tools.mjs` by `npm run tools` - do not edit by hand.
 
 ## Session and documents
 
@@ -119,12 +119,13 @@ Copy a saved SLDPRT into the managed folder and open the copy for editing. Never
 
 ### `sw_open_project`
 
-Open a USER part, assembly or drawing in place (outside generated) after an AUTOMATIC BACKUP of the file and every referenced file into generated/backups/<timestamp>_<name> with a manifest. Refuses documents already open with unsaved changes. The returned document_id works with all tools; sw_save writes to the user files. Also refuses when any referenced document is open with unsaved changes, and when references are missing unless allow_missing_references=true. Backups record SHA-256 per file. Restore with sw_restore_backup.
+Open a USER part, assembly or drawing in place (outside generated) after an AUTOMATIC BACKUP of the file and every referenced file into generated/backups/<timestamp>_<name> with a manifest. Refuses documents already open with unsaved changes. The returned document_id works with all tools; sw_save writes to the user files. Also refuses when any referenced document is open with unsaved changes, and when references are missing unless allow_missing_references=true. Backups record SHA-256 per file. Restore with sw_restore_backup. adopt_open=true takes back a document already open in place here (the id of an earlier session is gone), keeping its unsaved changes.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
 | `path` | string | yes |  |
 | `allow_missing_references` | boolean |  |  |
+| `adopt_open` | boolean |  |  |
 
 ### `sw_restore_backup`
 
@@ -153,13 +154,14 @@ Resume an existing managed native part, assembly or drawing by filename, also a 
 
 ### `sw_save`
 
-allow_errors: save anyway, reporting the problems; default refuses to save a model with rebuild errors, invalid sketches, broken mates, missing components or a part without bodies. Rebuild and save only the managed document associated with document_id. Refuses detected feature/sketch errors including absorbed sketches. Returns saved path and inspection. Saves only managed documents or user files authorized by sw_open_project (which backed them up first); blocked after an interference check that altered the document. Assemblies: include_references=true also saves referenced parts/subassemblies marked modified (typically converted from an older SolidWorks version), backing up first any that live outside the managed folder; needed before sw_pack_and_go.
+allow_errors: save anyway, reporting the problems; default refuses to save a model with rebuild errors, invalid sketches, broken mates, missing components or a part without bodies. Rebuild and save only the managed document associated with document_id. Refuses detected feature/sketch errors including absorbed sketches. Returns saved path and inspection. Saves only managed documents or user files authorized by sw_open_project (which backed them up first); blocked after an interference check that altered the document. Assemblies and drawings: include_references=true also saves referenced parts/subassemblies marked modified (a drawing: e.g. the flat-pattern configuration a flat view adds to its part) (typically converted from an older SolidWorks version), backing up first any that live outside the managed folder; needed before sw_pack_and_go. v3.32 clean_view=true leaves the part ready to hand in: hides every sketch, 3D sketch, plane, axis, point and coordinate system (nothing deleted or renamed), turns on Hide All Types (origins) and saves it in isometric view.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
 | `document_id` | string | yes |  |
 | `include_references` | boolean |  |  |
 | `allow_errors` | boolean |  |  |
+| `clean_view` | boolean |  |  |
 
 ### `sw_save_body`
 
@@ -175,7 +177,7 @@ v3.9 Save ONE solid body of a multibody managed part as a NEW managed part (Guar
 
 ### `sw_session_health`
 
-Why SolidWorks feels slow: RAM used by SolidWorks and free system RAM, open documents (visible, hidden, unsaved, owned by this MCP session, in use) and hints. action cleanup closes ONLY hidden, saved documents that no visible document uses (leftovers of MCP sessions that died); it never closes a visible or unsaved document. discard_orphans (only in the own SolidWorks of the MCP) also discards unsaved documents of the managed folder that no live chat registered (leftovers of a worker that died).
+Why SolidWorks feels slow: RAM used by SolidWorks and free system RAM, open documents (visible, hidden, unsaved, owned by this MCP session, in use) and hints. action cleanup closes ONLY hidden, saved documents that no visible document uses (leftovers of MCP sessions that died); it never closes a visible or unsaved document. discard_orphans (only in the own SolidWorks of the MCP) also discards unsaved documents of the managed folder that no live chat registered (leftovers of a worker that died); v3.35 also visible ones in a subfolder of generated (except copies and packs), which no tool can reach.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
@@ -190,7 +192,7 @@ Check connection to an already-open SolidWorks in this Windows user session. Doe
 
 ### `sw_chamfer`
 
-Keeps the SolidWorks default tree name (features are never renamed); the response returns it. Create an angle-distance chamfer on edges given by edge_points_mm (a point on each edge, fastest) or by inspected edge_references. Distance in mm and angle in degrees, strictly between 0 and 90. Tangent propagation defaults false.
+Keeps the SolidWorks default tree name (features are never renamed); the response returns it. Create an angle-distance chamfer (distance_mm + angle_deg, default 45) or a distance-distance one (distance_mm + distance2_mm) on edges given by edge_points_mm (a point on each edge, fastest) or by inspected edge_references. Distance in mm and angle in degrees, strictly between 0 and 90. SolidWorks lays distance_mm on one face or the other depending on the edge orientation: flip swaps it; distance_face_point_mm (a point on the face where distance_mm goes) makes the tool measure the legs of each straight edge between two planes, rebuild with the flip toggled or split the edges in two chamfers when some came out reversed, refuse a result it cannot match, and check the removed volume (chamfer_check in the answer; without it the legs are only reported). Tangent propagation defaults false.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
@@ -198,18 +200,22 @@ Keeps the SolidWorks default tree name (features are never renamed); the respons
 | `edge_references` | array of string |  |  |
 | `edge_points_mm` | array of array of number (3) |  | v3.8 faster: one point ON each edge, world mm (no sw_topology needed); nearest edge within 0.5 mm, a tie is refused |
 | `distance_mm` | number (> 0, <= 1000) | yes |  |
-| `angle_deg` | number (> 0, < 90) | yes |  |
+| `angle_deg` | number (> 0, < 90) |  |  |
+| `distance2_mm` | number (> 0, <= 1000) |  |  |
+| `flip` | boolean |  |  |
+| `distance_face_point_mm` | array of number (>= -100000, <= 100000) (3) |  |  |
 | `tangent_propagation` | boolean |  |  |
 | `keep_broken` | boolean |  | Keep the result even if it breaks other features/mates (default: it is undone automatically and verified). sw_save then refuses to save until fixed. |
 
 ### `sw_circular_pattern`
 
-Keeps the SolidWorks default tree name (features are never renamed); the response returns it. Circular pattern of named features: count instances equally spaced over angle_deg (default 360) around axis X, Y or Z (reference axis created from the default planes) or around axis_edge_reference (circular or linear edge from sw_topology). Unsaved until sw_save.
+Keeps the SolidWorks default tree name (features are never renamed); the response returns it. Circular pattern of named features: count instances equally spaced over angle_deg (default 360) around axis X, Y or Z (reference axis created from the default planes) or around axis_edge_reference (circular or linear edge from sw_topology). v3.31 body_points_mm instead of features patterns bodies (Sólidos y superficies): one point on a face of each body, e.g. one propeller blade knit to a solid, x4; the answer gives volume before/after and the solid body count. Unsaved until sw_save.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
 | `document_id` | string | yes |  |
-| `features` | array of string | yes |  |
+| `features` | array of string |  |  |
+| `body_points_mm` | array of array of number (3) |  |  |
 | `count` | integer (>= 2, <= 360) | yes |  |
 | `angle_deg` | number (> 0, <= 360) |  |  |
 | `axis` | `X` \\| `Y` \\| `Z` |  |  |
@@ -238,7 +244,7 @@ Keeps the SolidWorks default tree name (features are never renamed); the respons
 | `plane_index` | integer (>= 0, <= 50) |  |  |
 | `face_reference` | string |  |  |
 | `face_point_mm` | array of number (3) |  | v3.8 faster: a point on the planar face (world mm), no sw_topology needed |
-| `entities` | array of object or object or object or object or object or object | yes |  |
+| `entities` | array of object or object or object or object or object or object or object | yes |  |
 | `fix_geometry` | boolean |  |  |
 | `dimension` | boolean |  |  |
 | `dimension_style` | `baseline` \\| `drawing` |  | v3.22 with dimension=true. drawing: each inclined line gets its length (aligned) and its angle to a line that meets it, horizontal or vertical first, as school drawings show them; Fully Define adds the rest. baseline (default): only horizontal and vertical offsets from the origin. |
@@ -359,7 +365,7 @@ Keeps the SolidWorks default tree name (features are never renamed); the respons
 
 ### `sw_extrude_edit`
 
-Change an EXISTING extrusion (boss or cut) without redrawing it: end_condition of direction 1 (blind, mid_plane, through_all), depth_mm and/or reverse. Example: a plate extruded mid-plane whose Alzado must be a face so a plane-based mate rests it on another part. Returns the definition before/after and the planar faces it now makes (check which side the material went). Guarded; compare volume before sw_save.
+Change an EXISTING extrusion (boss or cut) without redrawing it: end_condition of direction 1 (blind, mid_plane, through_all), depth_mm and/or reverse. Example: a plate extruded mid-plane whose Alzado must be a face so a plane-based mate rests it on another part. v3.34 all_bodies=true: feature scope = all bodies (a cut whose scope kept a fixed body fails when an unrelated earlier sketch is deleted). Returns the definition before/after and the planar faces it now makes (check which side the material went). Guarded; compare volume before sw_save.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
@@ -368,15 +374,17 @@ Change an EXISTING extrusion (boss or cut) without redrawing it: end_condition o
 | `end_condition` | `blind` \\| `mid_plane` \\| `through_all` |  |  |
 | `depth_mm` | number (> 0, <= 10000) |  |  |
 | `reverse` | boolean |  |  |
+| `all_bodies` | boolean |  |  |
 | `keep_broken` | boolean |  | Keep the result even if it breaks other features/mates (default: it is undone automatically and verified). sw_save then refuses to save until fixed. |
 
 ### `sw_fillet`
 
-Keeps the SolidWorks default tree name (features are never renamed); the response returns it. Create a constant-radius fillet on edges given by edge_points_mm (a point on each edge, fastest) or by inspected edge_references. radius_mm is mm. v3.16 end_radii_mm [a, b] instead makes a variable-radius fillet on ONE edge, a at the start of the edge and b at its end (SolidWorks decides which end is the start: read the result and swap them if needed). Tangent propagation defaults false. Refresh topology after edits.
+Keeps the SolidWorks default tree name (features are never renamed); the response returns it. Create a constant-radius fillet on edges given by edge_points_mm (a point on each edge, fastest) or by inspected edge_references. radius_mm is mm. v3.16 end_radii_mm [a, b] instead makes a variable-radius fillet on ONE edge, a at the start of the edge and b at its end (SolidWorks decides which end is the start: read the result and swap them if needed); v3.32 with mid_radius_mm the middle of that edge gets its own radius, e.g. 7 - 15 - 7. A part with only surface bodies works too (edge_points_mm). Tangent propagation defaults false. Refresh topology after edits.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
 | `document_id` | string | yes |  |
+| `mid_radius_mm` | number (> 0, <= 1000) |  |  |
 | `end_radii_mm` | array of number (> 0, <= 1000) (2) |  |  |
 | `edge_references` | array of string |  |  |
 | `edge_points_mm` | array of array of number (3) |  | v3.8 faster: one point ON each edge, world mm (no sw_topology needed); nearest edge within 0.5 mm, a tie is refused |
@@ -431,7 +439,7 @@ Keeps the SolidWorks default tree name (features are never renamed); the respons
 
 ### `sw_loft`
 
-Keeps the SolidWorks default tree name (features are never renamed); the response returns it. Loft (recubrir) through 2-10 closed profile sketches, in order (each on a different plane, e.g. sketches on sw_ref_plane planes). cut=true removes material (loft cut). merge defaults true. v3.16 guides = open sketches or curves that touch every profile; start_constraint / end_constraint normal leaves or reaches the end profile perpendicular to it (none by default); closed=true joins the last profile to the first (3 or more). Unsaved until sw_save.
+Keeps the SolidWorks default tree name (features are never renamed); the response returns it. Loft (recubrir) through 2-10 closed profile sketches, in order (each on a different plane, e.g. sketches on sw_ref_plane planes). cut=true removes material (loft cut). merge defaults true. v3.16 guides = open sketches or curves that touch every profile; start_constraint / end_constraint normal leaves or reaches the end profile perpendicular to it (none by default); v3.33 start_length / end_length 0.1 to 10 (default 1) how far that direction is kept (smaller = flatter), and an end profile can be a sketch with one point (a dome); closed=true joins the last profile to the first (3 or more). Unsaved until sw_save.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
@@ -440,6 +448,8 @@ Keeps the SolidWorks default tree name (features are never renamed); the respons
 | `guides` | array of string |  |  |
 | `start_constraint` | `none` \\| `normal` |  |  |
 | `end_constraint` | `none` \\| `normal` |  |  |
+| `start_length` | number (> 0, <= 10) |  |  |
+| `end_length` | number (> 0, <= 10) |  |  |
 | `closed` | boolean |  |  |
 | `cut` | boolean |  |  |
 | `merge` | boolean |  |  |
@@ -486,7 +496,7 @@ Managed parts only. list is read-only; set_global creates/updates a unitless num
 
 ### `sw_part_build`
 
-Build an EDITABLE part from a part IR (part-ir/1): named params (numbers) and expressions (+ - * / ^ ( ) pi sqrt sin cos tan) in features extrude\|cut\|revolve (sketch on front\|top\|right, a previous plane id, or on_face_near [x,y,z]; entities line\|rect\|poly\|circle(d or r)\|arc\|slot, all in sketch mm), fillet\|chamfer (edges [{near:[x,y,z]}] world mm), hole (Hole Wizard: type, size, at, depth), linear_pattern\|circular_pattern\|mirror (of: previous ids), plane (from, offset), shell; material {name}; expect {bodies, volume_mm3, box_mm, tolerance_mm3} as expressions, and v3.22 expect.iso {image_path, region_px} compares the built part with the drawing isometric (sw_iso_check) so a part turned over fails the build check. check: validate and list steps (no SolidWorks). build: every sketch fully dimensioned, each step verified (adds/removes material), optional flex_test (sw_part_flex), then every param becomes a SolidWorks global variable and dimensions that ONE IR expression explains get an equation; returns checks and links (ambiguous ones are listed, not linked). edit (document_id, params): change globals, rebuild, re-check expect recomputed with the new values. Keeps default tree names; unsaved until sw_save.
+Build an EDITABLE part from a part IR (part-ir/1): named params (numbers) and expressions (+ - * / ^ ( ) pi sqrt sin cos tan) in features extrude\|cut\|revolve (sketch on front\|top\|right, a previous plane id, or on_face_near [x,y,z]; entities line\|rect\|poly\|circle(d or r)\|arc\|slot\|spline (points [[x,y],...] it passes through, closed; v3.27), all in sketch mm), fillet\|chamfer (edges [{near:[x,y,z]}] world mm; chamfer distance + angle (default 45) or distance2, flip, distance_face_near [x,y,z] = a point on the face the distance is measured on: then it checks both legs and the removed volume), hole (Hole Wizard: type, size, at, depth), linear_pattern\|circular_pattern\|mirror (of: previous ids), plane (from, offset), shell; material {name}; expect {bodies, volume_mm3, box_mm, tolerance_mm3} as expressions, and v3.22 expect.iso {image_path, region_px} compares the built part with the drawing isometric (sw_iso_check) so a part turned over fails the build check. check: validate and list steps (no SolidWorks). build: every sketch fully dimensioned, each step verified (adds/removes material), optional flex_test (sw_part_flex), then every param becomes a SolidWorks global variable and dimensions that ONE IR expression explains get an equation; returns checks and links (ambiguous ones are listed, not linked). edit (document_id, params): change globals, rebuild, re-check expect recomputed with the new values. Keeps default tree names; unsaved until sw_save.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
@@ -618,7 +628,7 @@ Set a named dimension on a managed copy and rebuild. value_si is meters for leng
 
 ### `sw_set_material`
 
-Assign a SolidWorks library material, written as in the drawing in Spanish or English (Hierro dúctil / Ductile Iron, Caucho / Rubber, AISI 304, Oro puro / Pure Gold, AISI 1020…), verified by library id; database defaults to SOLIDWORKS Materials. Part: active configuration. Assembly: component (its part file and referenced configuration change for every instance; save with include_references). A failed assignment keeps the previous material. Does not invent density or override mass.
+Assign a SolidWorks library material, written as in the drawing in Spanish or English (Hierro dúctil / Ductile Iron, Caucho / Rubber, AISI 304, Oro puro / Pure Gold, AISI 1020…), verified by library id. Part: active configuration. Assembly: component (its part file and referenced configuration change for every instance; save with include_references). database defaults to SOLIDWORKS Materials; a custom database is given by the NAME of its .sldmat (e.g. Cohete C1 (OpenRocket)) or by its full path when the file is in a folder registered in Options > File Locations > Material Databases (SolidWorks reads no other place); otherwise the error lists those folders and their databases. A failed assignment keeps the previous material and, when nothing changed, does not block editing or saving. Does not invent density or override mass.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
@@ -630,14 +640,30 @@ Assign a SolidWorks library material, written as in the drawing in Spanish or En
 
 ### `sw_sheet_metal`
 
-Chapa metálica on a managed part. action base_flange: closed profile sketch (or open + depth_mm) → base flange with thickness_mm, bend_radius_mm (default = thickness), k_factor (default 0.5), reverse. action edge_flange: straight sheet edge given by edge_point_mm (a point ON the edge in part coordinates, not a corner), length_mm, angle_deg (default 90), position material_inside\|material_outside\|bend_outside, flip; the part must be folded. action flatten: flat true (default) unfolds via the Flat-Pattern feature, false folds back. action export_flat: SAVED part → new DXF/DWG of the flat pattern (geometry + bend lines) in generated. v3.9 action sketched_bend (Pliegue croquizado): sketch = a sketch with the bend line drawn on a flat face of the FOLDED sheet, fixed_point_mm = a point on the face that stays put, angle_deg (default 90), position material_inside (default) \| material_outside \| bend_outside, bend_radius_mm (default the sheet radius), flip. action hem (Dobladillo): edge_point_mm on a long straight sheet edge, hem_type closed (default) \| open \| teardrop \| rolled, position inside \| outside, length_mm (closed/open), gap_mm (open), angle_deg and bend_radius_mm (teardrop/rolled), flip. Both are removed again if they fail. Keeps default tree names; unsaved until sw_save.
+Chapa metálica on a managed part. action base_flange: closed profile sketch (or open + depth_mm) → base flange with thickness_mm, bend_radius_mm (default = thickness), k_factor (default 0.5), reverse. action edge_flange: straight sheet edge given by edge_point_mm (a point ON the edge in part coordinates, not a corner), length_mm, angle_deg (default 90), position material_inside\|material_outside\|bend_outside, flip; the part must be folded. action flatten: flat true (default) unfolds via the Flat-Pattern feature, false folds back. v3.49 fixed_face_point_mm [x,y,z] (a point on a flat face of the FOLDED part) resets the fixed face of the Flat-Pattern first: one whose fixed face was lost unsuppresses without error but leaves the part folded, and no drawing flat view can be made. action export_flat: SAVED part → new DXF/DWG of the flat pattern (geometry + bend lines) in generated. v3.9 action sketched_bend (Pliegue croquizado): sketch = a sketch with the bend line drawn on a flat face of the FOLDED sheet, fixed_point_mm = a point on the face that stays put, angle_deg (default 90), position material_inside (default) \| material_outside \| bend_outside, bend_radius_mm (default the sheet radius), flip. action hem (Dobladillo): edge_point_mm on a long straight sheet edge, hem_type closed (default) \| open \| teardrop \| rolled, position inside \| outside, length_mm (closed/open), gap_mm (open), angle_deg and bend_radius_mm (teardrop/rolled), flip. Both are removed again if they fail. v3.31 edge_flange edge_points_mm (instead of edge_point_mm): several edges in ONE flange feature, mitred at the corners with gap_mm (Brida de arista con varias aristas). v3.31 sketched_bend position bend_centerline puts the bend centered on the sketched line, as the bend lines of a flat-pattern drawing. v3.31 action unfold (Desplegar): fixed_point_mm = a point on a FLAT face that stays put; every bend (or only the bends named in bends) opens (Unfold feature) so cuts can be sketched on the flat sheet; then action fold (Doblar, same fixed_point_mm on the face that stayed) closes them again (Fold feature), as the class videos do. action flat_size (calculator, changes nothing): unfolds with the Flat-Pattern, measures the flat sheet (length and width along its two largest box directions, area of one side) and folds back, to check a flat length such as 242.25 against the drawing. v3.43 action bend_order {order?: {bend name: n}, reverse?}: the order of the bends (Reorder Bends of the flat pattern), which numbers the tags of the bend table of a drawing; with nothing else it lists each bend (order, parent feature, angle, radius, direction); reverse true turns the whole order around. v3.33 edge_flange width_mm (and offset_mm along the edge): a flange narrower than its edge, as Edit Flange Profile does (ears, tabs), with rectangular relief 0.5. v3.32 action gusset (Cartela de chapa): a rib pressed across a bend: face_points_mm = a point on each of the two flat faces at the bend, indent_depth_mm, width_mm, thickness_mm (default the sheet), gusset_type rounded (default) \| flat, edge_fillet_mm, inner_fillet_mm, outer_fillet_mm, offset_mm along the bend; removed again if it fails. v3.39 action forming_tool (Herramienta de conformar): tool = a .sldftp path or the name of one in design library\forming tools (louver, arc lance, dimple, counter sink emboss...), face_point_mm = a point ON a flat face of the folded sheet where it goes, rotate_deg, flip (other side of the sheet), config; returns placement_points_mm (where SolidWorks put it) and the volume before and after; removed again if it fails. v3.39 action params: change thickness_mm, bend_radius_mm and/or k_factor of an EXISTING sheet metal part (Sheet-Metal feature, and the Base-Flange when it overrides them); lists flanges/sketched bends with their own radius or bend allowance (use_default:true makes them follow the part); reverse_thickness:true moves the sheet to the other side of the base sketch; put back if the part does not rebuild. flat_size also returns bend_lines (u along the longest edge, v across, from the corner of the sheet) to check the distances shown on the flat pattern of a drawing. Keeps default tree names; unsaved until sw_save.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
 | `document_id` | string | yes |  |
-| `action` | `base_flange` \\| `edge_flange` \\| `flatten` \\| `export_flat` \\| `sketched_bend` \\| `hem` | yes |  |
+| `action` | `base_flange` \\| `edge_flange` \\| `flatten` \\| `export_flat` \\| `sketched_bend` \\| `hem` \\| `unfold` \\| `fold` \\| `flat_size` \\| `gusset` \\| `forming_tool` \\| `params` \\| `bend_order` | yes |  |
+| `use_default` | boolean |  |  |
+| `order` | object |  |  |
+| `reverse_thickness` | boolean |  |  |
+| `tool` | string |  |  |
+| `face_point_mm` | array of number (>= -10000, <= 10000) (3) |  |  |
+| `rotate_deg` | number (>= -360, <= 360) |  |  |
+| `config` | string |  |  |
+| `face_points_mm` | array of array of number (>= -10000, <= 10000) (3) (2) |  |  |
+| `indent_depth_mm` | number (> 0, <= 1000) |  |  |
+| `width_mm` | number (> 0, <= 1000) |  |  |
+| `edge_fillet_mm` | number (> 0, <= 1000) |  |  |
+| `inner_fillet_mm` | number (> 0, <= 1000) |  |  |
+| `outer_fillet_mm` | number (> 0, <= 1000) |  |  |
+| `gusset_type` | `rounded` \\| `flat` |  |  |
+| `offset_mm` | number (>= -10000, <= 10000) |  |  |
 | `sketch` | string |  |  |
 | `fixed_point_mm` | array of number (>= -10000, <= 10000) (3) |  |  |
+| `bends` | array of string |  |  |
 | `hem_type` | `closed` \\| `open` \\| `teardrop` \\| `rolled` |  |  |
 | `gap_mm` | number (> 0, <= 1000) |  |  |
 | `thickness_mm` | number (> 0, <= 100) |  |  |
@@ -645,10 +671,12 @@ Chapa metálica on a managed part. action base_flange: closed profile sketch (or
 | `k_factor` | number (> 0, < 1) |  |  |
 | `depth_mm` | number (> 0, <= 10000) |  |  |
 | `reverse` | boolean |  |  |
+| `fixed_face_point_mm` | array of number (>= -10000, <= 10000) (3) |  |  |
 | `edge_point_mm` | array of number (>= -10000, <= 10000) (3) |  |  |
+| `edge_points_mm` | array of array of number (>= -10000, <= 10000) (3) |  |  |
 | `length_mm` | number (> 0, <= 10000) |  |  |
 | `angle_deg` | number (> 0, <= 360) |  |  |
-| `position` | `material_inside` \\| `material_outside` \\| `bend_outside` \\| `inside` \\| `outside` |  |  |
+| `position` | `material_inside` \\| `material_outside` \\| `bend_outside` \\| `bend_centerline` \\| `inside` \\| `outside` |  |  |
 | `flip` | boolean |  |  |
 | `flat` | boolean |  |  |
 | `name` | string |  |  |
@@ -691,7 +719,7 @@ v3.16 3D sketch (Croquis 3D): a path that is not in one plane, for sw_sweep or a
 
 ### `sw_sketch_picture`
 
-v3.24 Put a picture of a drawing (one view of a 3-view, a blueprint) in a NEW sketch at its real scale, to trace splines, profiles and guide curves on it (Sketch Picture). Scale: scale_ref {px_a, px_b, distance_mm} (two pixels of a known length, e.g. the wingspan or the fuselage length) or mm_per_px or width_mm. anchor {px, at_mm} puts that pixel on that sketch point (e.g. the nose or the root leading edge at [0,0]); default the picture center on the origin. crop_px [x0,y0,x1,y1] cuts one view out of a sheet with several (saved as a new png, the original is never changed); flip_x/flip_y mirror and rotate_deg turns it counterclockwise (after the crop). EVERY pixel coordinate is in the ORIGINAL file. px_to_mm returns where given pixels land in the sketch; trace_columns returns the upper and lower outline of the dark drawing per column (sketch mm) to build splines. Works in surfaces-only mode (it is a sketch).
+v3.24 Put a picture of a drawing (one view of a 3-view, a blueprint) in a NEW sketch at its real scale, to trace splines, profiles and guide curves on it (Sketch Picture). Scale: scale_ref {px_a, px_b, distance_mm} (two pixels of a known length, e.g. the wingspan or the fuselage length) or mm_per_px or width_mm. anchor {px, at_mm} puts that pixel on that sketch point (e.g. the nose or the root leading edge at [0,0]); default the picture center on the origin. crop_px [x0,y0,x1,y1] cuts one view out of a sheet with several (saved as a new png, the original is never changed); flip_x/flip_y mirror and rotate_deg turns it counterclockwise (after the crop). EVERY pixel coordinate is in the ORIGINAL file. px_to_mm returns where given pixels land in the sketch; trace_columns returns the upper and lower outline of the dark drawing per column (sketch mm) to build splines. v3.28: the construction line that Insert Sketch Picture leaves is deleted (construction_lines_removed) and size and position are read back with a fresh handle. For logos in a drawing title block use sw_drawing_sheets action logos. Works in surfaces-only mode (it is a sketch).
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
@@ -724,6 +752,19 @@ Move an existing sketch onto another planar support (Editar plano de croquis) wi
 | `coplanar_from` | string |  | Datum plane parallel to the sketch: a new offset plane through the sketch current plane is inserted before the sketch (lost support) |
 | `plane` | string |  |  |
 | `face_reference` | string |  |  |
+| `keep_broken` | boolean |  | Keep the result even if it breaks other features/mates (default: it is undone automatically and verified). sw_save then refuses to save until fixed. |
+
+### `sw_sketch_point`
+
+v3.40 Move one point of a sketch segment of a managed part (point start\|end of a line or arc, center of an arc or circle) to to_mm in SKETCH coordinates (read them with sw_sketch, which gives meters). For free geometry, e.g. a hole whose center has no relation to the tab it sits on; a point held by dimensions or relations stays where they put it, and the answer gives where it really ended up (moved_to_mm). Rebuild is checked; unsaved until sw_save.
+
+| Option | Type / values | Required | Notes |
+|---|---|---|---|
+| `document_id` | string | yes |  |
+| `sketch` | string | yes |  |
+| `segment` | integer (>= 0, <= 10000) | yes |  |
+| `point` | `start` \\| `end` \\| `center` | yes |  |
+| `to_mm` | array of number (>= -100000, <= 100000) (2) | yes |  |
 | `keep_broken` | boolean |  | Keep the result even if it breaks other features/mates (default: it is undone automatically and verified). sw_save then refuses to save until fixed. |
 
 ### `sw_split_line`
@@ -1217,17 +1258,23 @@ Automatic balloons (globos) with BOM item numbers on the assembly views of a man
 
 ### `sw_bom`
 
-Bill of materials (lista de materiales / BOM) on a managed DRAWING. action insert: on an assembly view (view, default the first assembly view) with type top_level\|parts_only\|indented, template (absolute .sldbomtbt, default SolidWorks bom-standard), position_mm [x,y] = its top-left corner on the sheet (default 20 mm inside the top-left corner; use_format_anchor=true uses the sheet format BOM anchor if it has one), and extra columns [{title, property}] linked to properties such as SW-Material, SW-Mass or the parts own custom properties. action read: every BOM of every sheet with its model, configuration, cells, item numbers and files. SW-Material / SW-Mass columns are written as values per row (instance configuration, mass per unit) because SolidWorks 2026 shows linked system properties as $PRP:; re-run after changing parts. A failure while adding columns removes the new BOM. Unsaved until sw_save.
+Bill of materials (lista de materiales / BOM) on a managed DRAWING. v3.36 action delete {bom: table name from action read}: removes that BOM or weldment cut list. action insert: on an assembly view (view, default the first assembly view) with type top_level\|parts_only\|indented, template (absolute .sldbomtbt, default SolidWorks bom-standard), position_mm [x,y] = its top-left corner on the sheet (default 20 mm inside the top-left corner; use_format_anchor=true uses the sheet format BOM anchor if it has one), and extra columns [{title, property}] linked to properties such as SW-Material, SW-Mass or the parts own custom properties. action read: every BOM of every sheet with its model, configuration, cells, item numbers, files and layout (text height, column widths, row heights, anchor, position). v3.28 action format: a BOM already placed (bom = its name from read, needed when the drawing has more than one): text_height_mm (also cells with their own format; it removes the fixed FONT size tag of the standard headers, strip_header_fonts false keeps it), column_widths_mm (one per column), row_height_mm and header_row_height_mm (default with text_height_mm: header 2.9 and rows 1.9 times the text height; rows grow where a text does not fit), position_mm = where the anchor corner goes, anchor top_left\|top_right\|bottom_left\|bottom_right (it leaves the sheet format anchor). Values are read back. v3.34 action cut_list: weldment cut-list table (Tabla de lista de cortes) on a PART view of a weldment (view, default the first part view), template (absolute .sldwldtbt, default english "cut list": ITEM NO., QTY., DESCRIPTION, LENGTH), position_mm = top-left corner (anchor top_right: that corner); read lists cut_lists too, and format works on them (bom = the table name). SW-Material / SW-Mass columns are written as values per row (instance configuration, mass per unit) because SolidWorks 2026 shows linked system properties as $PRP:; re-run after changing parts. A failure while adding columns removes the new BOM. Unsaved until sw_save.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
 | `document_id` | string | yes |  |
-| `action` | `insert` \\| `read` | yes |  |
+| `action` | `insert` \\| `read` \\| `format` \\| `cut_list` \\| `delete` | yes |  |
+| `bom` | string |  |  |
+| `text_height_mm` | number (>= 0.5, <= 20) |  |  |
+| `column_widths_mm` | array of number (>= 1, <= 2000) |  |  |
+| `row_height_mm` | number (>= 1, <= 100) |  |  |
+| `header_row_height_mm` | number (>= 1, <= 100) |  |  |
+| `strip_header_fonts` | boolean |  |  |
 | `view` | string |  |  |
 | `type` | `top_level` \\| `parts_only` \\| `indented` |  |  |
 | `template` | string |  |  |
 | `position_mm` | array of number (>= -10000, <= 10000) (2) |  |  |
-| `anchor` | `top_left` \\| `top_right` |  | top_right: position_mm is the top-right corner of the table (keeps a wide BOM inside the sheet) |
+| `anchor` | `top_left` \\| `top_right` \\| `bottom_left` \\| `bottom_right` |  | insert: top_left or top_right (position_mm is that corner; top_right keeps a wide BOM inside the sheet). format: any corner |
 | `drop_empty_columns` | boolean |  |  |
 | `use_format_anchor` | boolean |  |  |
 | `columns` | array of object |  |  |
@@ -1281,13 +1328,14 @@ v3.15 Supervise the dimensions of a managed DRAWING from their REAL geometry: te
 
 ### `sw_drawing_dim_organize`
 
-v3.17 Leave on a part sheet the dimensions needed to make the part and no more, each one once, shared among the views. What it needs comes from the faces of the part, not from what the sheet happens to have: along each model axis the planes and the centres of what is round are points, and N points take N-1 dimensions, the total first; each size of round once with how many (4 X R5, 2 X diameter, R1 TYP); nothing for what comes by itself (the centre of a fillet, a round centred on a symmetric part, the sides of a tapered slot, said by the centres and radii of its ends, the twin on the other side of the middle, equal gaps between equal things, holes around a circle: their separation and the distance to the contour, or with no contour their separation and count unless a place is empty; a slanted face: its angle and the sharp corner it was drawn with; a chamfer: its length X 45°). Dimensions of the model go first; what no dimension says is made from the edges of the views and what SolidWorks measures decides; hand-made dimensions hanging from a sketch or the line of a section, not from the part, go away. sufficiency in the result: sufficient true (with these the part can be made), false (what is missing, by name) or null (faces that cannot be followed: check them by eye). Adds the front, top or side view if missing; adds a section view (hatching on solid, blank on hollow) through the largest hole or cut if the part has something hollow (section false skips it), along its line or out of it where there is room. reference_values [mm]: the sizes of a reference drawing (sw_drawing_read), then ONLY those are shown and the ones the model lacks are reported. A sheet with several parts only loses what repeats. Then arranges the sheet as sw_drawing_dim_check fix true does. Never saves; check with sw_preview, then sw_save.
+v3.17 Leave on a part sheet the dimensions needed to make the part and no more, each one once, shared among the views. What it needs comes from the faces of the part, not from what the sheet happens to have: along each model axis the planes and the centres of what is round are points, and N points take N-1 dimensions, the total first; each size of round once with how many (4 X R5, 2 X diameter, R1 TYP); nothing for what comes by itself (the centre of a fillet, a round centred on a symmetric part, the sides of a tapered slot, said by the centres and radii of its ends, the twin on the other side of the middle, equal gaps between equal things, holes around a circle: their separation and the distance to the contour, or with no contour their separation and count unless a place is empty; a slanted face: its angle and the sharp corner it was drawn with; a chamfer: its length X 45°). Dimensions of the model go first; what no dimension says is made from the edges of the views and what SolidWorks measures decides; hand-made dimensions hanging from a sketch or the line of a section, not from the part, go away. sufficiency in the result: sufficient true (with these the part can be made), false (what is missing, by name) or null (faces that cannot be followed: check them by eye). Adds the front, top or side view if missing; adds a section view (hatching on solid, blank on hollow) through the largest hole or cut if the part has something hollow (section false skips it), along its line or out of it where there is room. reference_values [mm, degrees for angles]: the sizes of a reference drawing (sw_drawing_read), each as many times as it shows there. v3.37: the part views start without dimensions, then ONLY those sizes are shown, each as many times as listed; a size the model does not carry as a dimension is made on the sheet from the view edges (diameter or radius of a round, distance between two faces along a view axis, length of a slanted edge, angle between two edges), the slanted ones placed clear of the others; a diameter with no round under it is dropped; what cannot be made is reported. Sizes of construction geometry (centres of guide arcs of a surface) are not edges and stay unmade. A sheet with several parts only loses what repeats. v3.38 views: only these views are dimensioned (view names, flat for the flat patterns, folded for the other part views) and the rest keep theirs; without it a flat pattern view (sw_drawing_sheets add_view flat_pattern) is left alone, so dimension it in its own call with views [flat] and its own reference_values. Then arranges the sheet as sw_drawing_dim_check fix true does. Never saves; check with sw_preview, then sw_save.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
 | `document_id` | string | yes |  |
 | `sheet` | string |  |  |
 | `section` | boolean |  |  |
+| `views` | array of string |  |  |
 | `reference_values` | array of number |  |  |
 | `margin_mm` | number (>= 0, <= 50) |  |  |
 | `title_block_mm` | array of number (4) |  |  |
@@ -1295,16 +1343,19 @@ v3.17 Leave on a part sheet the dimensions needed to make the part and no more, 
 
 ### `sw_drawing_dimension`
 
-v3.10 Manual dimensions on a managed DRAWING view (Cota inteligente). action probe: the visible edges of sheet+view, each with an index, kind (line, circle, arc, curve), length or diameter, ends/centre in MODEL mm and on the SHEET mm (kind filters, max_edges limits). action add: edges = one index (length of a line, diameter/radius of a circle) or two (distance between lines, angle); type smart (default, SolidWorks picks), horizontal, vertical, diameter, radius, angle; position_mm = text position on the sheet (default 12 mm outside the edge); arc_end = from the rim of a circle instead of its centre. Returns the measured value (mm or deg). v3.11 action auto: for geometry without model dimensions (imported STEP/DXF), overall width and height from the outermost straight edges plus one diameter per distinct circle size (with its count). v3.17 action guided: what no edge can carry goes on a construction line of the view. guides = lines, each from the start or end (at) of a straight edge, turned turn_deg counter-clockwise on the sheet from the direction towards the other end of that edge, length_mm long; feet = one or two of { edge } or { guide }, with end start or end for that point instead of the whole line; type horizontal, vertical or angle; expect = the value the sheet must read (mm or deg) within tolerance, or line and dimension are removed: no value is ever written by hand. Indexes are valid until the view or model changes. Unsaved until sw_save.
+v3.10 Manual dimensions on a managed DRAWING view (Cota inteligente). action probe: the visible edges of sheet+view, each with an index, kind (line, circle, arc, curve), length or diameter, ends/centre in MODEL mm and on the SHEET mm (kind filters, max_edges limits). action add: edges = one index (length of a line, diameter/radius of a circle) or two (distance between lines, angle); type smart (default, SolidWorks picks), horizontal, vertical, diameter, radius, angle; position_mm = text position on the sheet (default 12 mm outside the edge); arc_end = from the rim of a circle instead of its centre. Returns the measured value (mm or deg). v3.11 action auto: for geometry without model dimensions (imported STEP/DXF), overall width and height from the outermost straight edges plus one diameter per distinct circle size (with its count). v3.17 action guided: what no edge can carry goes on a construction line of the view. guides = lines, each from the start or end (at) of a straight edge, turned turn_deg counter-clockwise on the sheet from the direction towards the other end of that edge, length_mm long; feet = one or two of { edge } or { guide }, with end start or end for that point instead of the whole line; type horizontal, vertical or angle; expect = the value the sheet must read (mm or deg) within tolerance, or line and dimension are removed: no value is ever written by hand. v3.39 v3.52 action leader_note {edges (1-2), text, position_mm, height_mm?}: a note with a leader to those edges (Tangent Faces / Caras tangentes of the exercise sheets). action bend_lines {expect, tolerance?, position_mm?}: on a flat-pattern view, dimensions the two bend lines (or a bend line and a straight edge parallel to it) that are expect mm apart, as sheet metal exercise sheets do; deleted if the sheet does not read expect. v3.42: when the same size is there twice (a symmetric flat), the pair nearest position_mm is taken, so give position_mm beside the one you want. Indexes are valid until the view or model changes. Unsaved until sw_save.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
 | `document_id` | string | yes |  |
-| `action` | `probe` \\| `add` \\| `auto` \\| `guided` | yes |  |
+| `action` | `probe` \\| `add` \\| `auto` \\| `guided` \\| `bend_lines` \\| `leader_note` | yes |  |
+| `text` | string |  | leader_note: the note text |
+| `height_mm` | number (>= 1, <= 20) |  | leader_note: text height |
 | `guides` | array of object |  | guided: the construction lines |
 | `feet` | array of object |  | guided: what the dimension measures, an edge or one of the guides |
 | `expect` | number (>= 0, <= 100000) |  | guided: the value the sheet must read |
 | `tolerance` | number (> 0, <= 1) |  | guided: default 0.01 |
+| `probe` | boolean |  | bend_lines: only list the bend lines and their gaps, dimension nothing |
 | `max_circles` | integer (>= 1, <= 100) |  | auto: at most this many distinct circle sizes (default 12) |
 | `sheet` | string | yes |  |
 | `view` | string | yes |  |
@@ -1318,12 +1369,13 @@ v3.10 Manual dimensions on a managed DRAWING view (Cota inteligente). action pro
 
 ### `sw_drawing_edit`
 
-v3.13 Clean up a managed DRAWING sheet. action list: every dimension of the sheet (sheet sketch and views) with value (mm or deg), view, text position text_mm on the sheet and colour (value, view, near_mm+radius_mm filter). move_text: moves the dimension text near near_mm (radius_mm, default 10; value narrows it) to to_mm. delete: deletes dimensions near near_mm (value narrows it), e.g. a bogus 90 deg angular shown as 1570.796. move_view: view by by_mm [dx,dy] or to to_mm (new centre). title_text: lists the title-block (sheet format) texts, or replaces find with replace (e.g. HOJA 1 DE 1 -> HOJA 1 DE 2). title_fields: ALWAYS use this (never sw_drawing_note) for title-block data: sets drawing properties, turns HOJA x DE y into automatic sheet number/total, adds fields [{text like $PRP:"Titulo", position_mm, style_from}] INSIDE the sheet format, removes loose sheet notes listed in remove_loose on every sheet, and save_format_to (.slddrt in the drawing folder) saves that format and reloads it on every sheet so all sheets share one real sheet format. hide_construction: construction lines/points of the sheet and view sketches go to a hidden layer. black: every dimension (notes=true: also notes, not balloons) black for B&W drawings; color: the same with color "#RRGGBB" (e.g. #4169E1 royal blue); with texts, only the notes whose whole text is in the list (e.g. red part names), not dimensions. All positions in sheet mm. Unsaved until sw_save.
+v3.13 Clean up a managed DRAWING sheet. action list: every dimension of the sheet (sheet sketch and views) with value (mm or deg), view, text position text_mm on the sheet and colour (value, view, near_mm+radius_mm filter). move_text: moves the dimension text near near_mm (radius_mm, default 10; value narrows it) to to_mm. delete: deletes dimensions near near_mm (value narrows it), e.g. a bogus 90 deg angular shown as 1570.796. move_view: view by by_mm [dx,dy] or to to_mm (new centre). title_text: lists the title-block (sheet format) texts, or replaces find with replace (e.g. HOJA 1 DE 1 -> HOJA 1 DE 2). title_fields: ALWAYS use this (never sw_drawing_note) for title-block data: sets drawing properties, turns HOJA x DE y into automatic sheet number/total, adds fields [{text like $PRP:"Titulo", position_mm (top-left of the text), style_from, v3.35 height_mm and bold}] INSIDE the sheet format (v3.35 a field whose text is already there is moved/resized instead, so re-running fixes a layout), removes loose sheet notes listed in remove_loose on every sheet, and save_format_to (.slddrt in the drawing folder) saves that format and reloads it on every sheet so all sheets share one real sheet format. hide_construction: construction lines/points of the sheet and view sketches go to a hidden layer. black: every dimension (notes=true: also notes, not balloons) black for B&W drawings; color: the same with color "#RRGGBB" (e.g. #4169E1 royal blue); with texts, only the notes whose whole text is in the list (e.g. red part names), not dimensions. v3.28: delete also returns remaining (the dimensions left with their text positions now, since others can move). notes: the loose notes of the sheet and its views (not the sheet format texts, not balloons) with text, position_mm and text height; filters texts (whole text, any case), find (part of the text), near_mm + radius_mm (default 10), view. move_note: the notes found go to to_mm (only one may match) or move by by_mm. delete_note: deletes the notes found and returns the notes left. move_note and delete_note need texts, find or near_mm. All positions in sheet mm. v3.39 action zeros {trailing remove\|show\|smart\|standard, default remove}: trailing zeros of every dimension of the drawing (document option), so 120.00 reads 120 and 111.10 reads 111.1 as in the exercise PDFs. Unsaved until sw_save.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
 | `document_id` | string | yes |  |
-| `action` | `list` \\| `move_text` \\| `delete` \\| `move_view` \\| `title_text` \\| `title_fields` \\| `hide_construction` \\| `black` \\| `color` | yes |  |
+| `action` | `list` \\| `move_text` \\| `delete` \\| `move_view` \\| `title_text` \\| `title_fields` \\| `hide_construction` \\| `black` \\| `color` \\| `notes` \\| `move_note` \\| `delete_note` \\| `zeros` | yes |  |
+| `trailing` | `remove` \\| `show` \\| `smart` \\| `standard` |  |  |
 | `color` | string |  |  |
 | `texts` | array of string |  |  |
 | `sheet` | string | yes |  |
@@ -1347,11 +1399,12 @@ v3.13 Clean up a managed DRAWING sheet. action list: every dimension of the shee
 
 ### `sw_drawing_new`
 
-Low-level, used by sw_assembly_drawing: empty drawing from a DRWDOT template with a width_mm x height_mm sheet, saved at an absolute path inside generated/drawings (never overwritten).
+Low-level, used by sw_assembly_drawing: empty drawing from a DRWDOT template with a width_mm x height_mm sheet, saved at an absolute path inside generated/drawings (never overwritten). v3.35 from_drawing (absolute .SLDDRW, e.g. the school title-block drawing): the new drawing starts as a COPY of it, with its sheets, sheet format, document settings and properties; the source is only read, never opened or changed; template and size are then not needed.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
 | `path` | string | yes |  |
+| `from_drawing` | string | yes |  |
 | `template` | string | yes |  |
 | `width_mm` | number (>= 50, <= 5000) | yes |  |
 | `height_mm` | number (>= 50, <= 5000) | yes |  |
@@ -1371,7 +1424,7 @@ Text notes on the active (or named) sheet of a managed drawing, not attached to 
 
 ### `sw_drawing_read` (read-only)
 
-v3.8 action dimensions (PDF exported by SolidWorks, one page): for every linear dimension its direction (horizontal, vertical), its view (found from the geometry, no labels needed) and the TWO POINTS OF THE PART it measures (from_part_mm, to_part_mm from the lower-left corner of the view), checked against the scale of its view (voted by the dimensions; inches detected); radii and diameters with the centre of their circle in part mm (center_part_mm; a number next to a circle of that diameter is reported as a diameter even when the diameter symbol is drawn instead of written); angles with their vertex (vertex_part_mm) and the two ray directions; the title block material clean (materials[0].raw, ir_material); plus an annotated PNG with every dimension drawn in colour. Use it before modeling: it answers from where each dimension measures. START WITH action analyze (v3.6): the whole PDF in ONE call (all text, one render per page, every view found by its label cropped with its dimension candidates, key lines: mass, center of mass, interferences, materials, notes) or, for a phone photo, an enhanced image plus zoomed overlapping tiles (tiles 1-4 per side); cached by file content. DXF (v3.3): text gives texts, hole callouts inside block inserts (with the real Ø symbol) and DIMENSION entities whose value is RECOMPUTED from their definition points (dimensions[]). v3.9 DXF: dimensions gives the same records as for a PDF but EXACT (definition points, true value = sheet distance x DIMLFAC of its style, so a 1:4 view reads 150 and not 37.5), views found from the geometry (frame and title block set apart, SECCION/DETALLE labels, scale per view), and a PNG; render draws the DXF from its geometry (no page image). Prefer a DXF over a PDF when both exist. DWG must be exported to DXF first. Read objective drawing evidence without SolidWorks. info: pages, size, text/image presence; text: PDF words, estimated boxes in mm (top-left), dimension candidates requiring visual verification; render: PNG crop/zoom with optional coordinate grid. Never infers missing dimensions or physical scale.
+v3.8 action dimensions (PDF exported by SolidWorks, one page): for every linear dimension its direction (horizontal, vertical), its view (found from the geometry, no labels needed) and the TWO POINTS OF THE PART it measures (from_part_mm, to_part_mm from the lower-left corner of the view), checked against the scale of its view (voted by the dimensions; inches detected); radii and diameters with the centre of their circle in part mm (center_part_mm; a number next to a circle of that diameter is reported as a diameter even when the diameter symbol is drawn instead of written); angles with their vertex (vertex_part_mm) and the two ray directions; the title block material clean (materials[0].raw, ir_material); plus an annotated PNG with every dimension drawn in colour. Use it before modeling: it answers from where each dimension measures. START WITH action analyze (v3.6): the whole PDF in ONE call (all text, one render per page, every view found by its label cropped with its dimension candidates, key lines: mass, center of mass, interferences, materials, notes) or, for a phone photo, an enhanced image plus zoomed overlapping tiles (tiles 1-4 per side); cached by file content. v3.29: about 1-2 s per PDF (pdfium render, text and render at the same time, one image pass); the result says renderer and timing_s. DXF (v3.3): text gives texts, hole callouts inside block inserts (with the real Ø symbol) and DIMENSION entities whose value is RECOMPUTED from their definition points (dimensions[]). v3.9 DXF: dimensions gives the same records as for a PDF but EXACT (definition points, true value = sheet distance x DIMLFAC of its style, so a 1:4 view reads 150 and not 37.5), views found from the geometry (frame and title block set apart, SECCION/DETALLE labels, scale per view), and a PNG; render draws the DXF from its geometry (no page image). Prefer a DXF over a PDF when both exist. DWG must be exported to DXF first. Read objective drawing evidence without SolidWorks. info: pages, size, text/image presence; text: PDF words, estimated boxes in mm (top-left), dimension candidates requiring visual verification; render: PNG crop/zoom with optional coordinate grid. Never infers missing dimensions or physical scale.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
@@ -1387,12 +1440,29 @@ v3.8 action dimensions (PDF exported by SolidWorks, one page): for every linear 
 
 ### `sw_drawing_sheets`
 
-Sheets of a managed DRAWING. action list. action add (new sheet) / setup (existing sheet): name, size A4\|A3\|A2\|A1\|A0\|letter\|tabloid or width_mm+height_mm, orientation landscape\|portrait, first_angle (default true, ISO), and the title block / sheet format from format_path (.slddrt) or COPIED from another drawing with format_from_drawing (+format_sheet) — that drawing is only opened read-only, never modified; the sheet scale stays 1:1. action activate: name. action properties: values {name: text} = drawing custom properties shown by title-block notes. action add_view: model_path (part/assembly), view_orientation isometric\|front\|top\|right\|back\|bottom\|left, position_mm [x,y] on the sheet, scale (decimal, 0.5 = 1:2), display shaded\|hidden_lines_removed\|hidden_greyed\|wireframe, exploded (assembly exploded view, re-linked so it really shows exploded), on sheet (default active). Unsaved until sw_save.
+Sheets of a managed DRAWING. action list. v3.50 action replace_model {sheet, model_path, old_model? \| views?}: the views show another model file (Reemplazar modelo) keeping place, scale and dimensions where the faces match; use it after rebuilding a part in a clean file. v3.36 action delete_view {sheet, view}: removes one view (with its dimensions) from the sheet. v3.38 action bend_table {sheet, view (a flat-pattern view), position_mm (top-left corner), start_value 1\|A, template?, text_height_mm (default 2.5), replace (true redoes an existing one), keep_fixed_face (the "Cara fija" note the table drops goes to a hidden non-printing layer unless true), bend_notes (true keeps the tags 1, 2, 3... on the bend lines; default hides them)}; returns thickness_mm of the sheet metal: the bend table (ID, direction, angle, radius) of that flat view. v3.39 action bend_notes {sheet, view (a flat-pattern view), show (default true), remove_table}: shows or hides the bend notes (DOWN 90 R 1.5) of a flat view without a bend table, as some exercise sheets show them; remove_table true also deletes the bend table of that view (a sheet redone without one). v3.49: note_height_mm (1-10) sets the text height of those notes so they fit on the bend lines; spanish (default true) rewrites an English UP/DOWN note as HACIA ARRIBA/HACIA ABAJO; line_style dashed\|phantom\|solid sets the bend-line font of the drawing (dashed bend lines as on the exercise sheet). v3.43 action bend_tags {sheet, view (flat view with a bend table), flip?, rename?}: with nothing else it reads the table rows (tag, direction, angle, radius) and the bend lines left to right (bottom to top) with the tag on each; flip true\|false shows the flat from the other side (UP and DOWN swap); rename {old: new} rewrites tags so they read like the exercise sheet, then sorts the rows by tag. action add (new sheet) / setup (existing sheet): name, size A4\|A3\|A2\|A1\|A0\|letter\|tabloid or width_mm+height_mm, orientation landscape\|portrait, first_angle (default true, ISO), and the title block / sheet format from format_path (.slddrt) or COPIED from another drawing with format_from_drawing (+format_sheet) — that drawing is only opened read-only, never modified; the sheet scale stays 1:1. action activate: name. v3.35 action rename: name -> new_name. action properties: values {name: text} = drawing custom properties shown by title-block notes. action add_view: model_path (part/assembly), view_orientation isometric\|front\|top\|right\|back\|bottom\|left (v3.48 or named_view: a custom named view saved in the model, e.g. by the worker op named_view, to draw the part from the side an exercise sheet shows it), position_mm [x,y] on the sheet, scale (decimal, 0.5 = 1:2), display shaded\|hidden_lines_removed\|hidden_greyed\|wireframe, exploded (assembly exploded view, re-linked so it really shows exploded), on sheet (default active). v3.28 action logos: logos [{file, box_mm:[x,y,width,height]}] puts pictures (png, jpg, bmp, gif, tif) INSIDE the sheet format, each fitted in its box with its proportion and centred (box in sheet mm, x/y = lower-left corner), on sheet (default active). It deletes the construction line that Insert Sketch Picture leaves (it prints in the PDF), re-reads every picture with a fresh handle and puts back any that a later insert moved; a logo already in its box is not inserted again; two logos with the same proportion go in separate calls. Save the format for other drawings with sw_drawing_edit title_fields save_format_to. Unsaved until sw_save.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
 | `document_id` | string | yes |  |
-| `action` | `list` \\| `add` \\| `setup` \\| `activate` \\| `properties` \\| `add_view` | yes |  |
+| `action` | `list` \\| `add` \\| `setup` \\| `activate` \\| `rename` \\| `properties` \\| `add_view` \\| `delete_view` \\| `replace_model` \\| `logos` \\| `bend_table` \\| `bend_notes` \\| `bend_tags` | yes |  |
+| `show` | boolean |  |  |
+| `flip` | boolean |  |  |
+| `rename` | object |  |  |
+| `remove_table` | boolean |  |  |
+| `start_value` | string |  |  |
+| `text_height_mm` | number (>= 1, <= 10) |  |  |
+| `note_height_mm` | number (>= 1, <= 10) |  |  |
+| `spanish` | boolean |  |  |
+| `line_style` | `dashed` \\| `phantom` \\| `solid` |  |  |
+| `show_types` | boolean |  | v3.50 bend_notes with line_style: clears View > Hide All Types of the drawing, which also hides the bend lines |
+| `replace` | boolean |  |  |
+| `keep_fixed_face` | boolean |  |  |
+| `bend_notes` | boolean |  |  |
+| `template` | string |  |  |
+| `view` | string |  |  |
+| `new_name` | string |  |  |
+| `logos` | array of object |  |  |
 | `name` | string |  |  |
 | `size` | `A4` \\| `A3` \\| `A2` \\| `A1` \\| `A0` \\| `letter` \\| `tabloid` |  |  |
 | `width_mm` | number (>= 50, <= 5000) |  |  |
@@ -1406,22 +1476,26 @@ Sheets of a managed DRAWING. action list. action add (new sheet) / setup (existi
 | `sheet` | string |  |  |
 | `model_path` | string |  |  |
 | `view_orientation` | `isometric` \\| `front` \\| `top` \\| `right` \\| `back` \\| `bottom` \\| `left` |  |  |
+| `named_view` | string |  |  |
 | `position_mm` | array of number (>= -5000, <= 5000) (2) |  |  |
 | `scale` | number (> 0, <= 100) |  |  |
 | `display` | `shaded` \\| `hidden_lines_removed` \\| `hidden_greyed` \\| `wireframe` |  |  |
 | `exploded` | boolean |  |  |
 | `flat_pattern` | boolean |  | v3.9: add_view of the FLAT PATTERN of a sheet metal part (vista desplegada) with bend lines |
 | `hide_bend_lines` | boolean |  |  |
+| `old_model` | string |  | v3.50 replace_model: only the views that show this model |
+| `views` | array of string |  | v3.50 replace_model: these views (default: every view of the sheet, or those of old_model) |
 | `keep_broken` | boolean |  | Keep the result even if it breaks other features/mates (default: it is undone automatically and verified). sw_save then refuses to save until fixed. |
 
 ### `sw_drawing_views`
 
-DRAWING sheets and views. action=list: every sheet (size mm, sheet scale) with its views (model, orientation, scale, display mode, exploded, outline mm, dimension/balloon/note counts). action=set: on one sheet+view change scale (decimal, e.g. 0.25 = 1:4), display (shaded = mode 3 with edges, hidden_lines_removed, hidden_greyed, wireframe) and/or center_mm [x,y] on the sheet; attached dimensions and notes move and scale with the view. break_alignment true (v3.17) takes the view out of the line with its parent first, so center_mm can put it anywhere. action=fix_sheet_scale: set every sheet scale to 1:1 keeping each view scale (inserting views changes the sheet scale and shrinks frames/title blocks). action=section (v3.9): section view of sheet+view cut by a straight line, direction horizontal or vertical on the sheet, through_mm = a point in MODEL coordinates the cut passes through (e.g. a hole centre; default the middle of the view), label (default next free letter), position_mm of the new view on the sheet (default beside the parent), flip reverses the viewing direction. action=detail (v3.10): detail view (vista de detalle) of sheet+view: a circle of radius_mm (MODEL mm) around through_mm (MODEL point; default the middle of the view), magnified to scale (default twice the parent scale, e.g. 2 = 2:1), label (default next free letter), position_mm or the nearest free spot of the sheet. Unsaved until sw_save.
+DRAWING sheets and views. action=list: every sheet (size mm, sheet scale) with its views (model, orientation, scale, display mode, exploded, outline mm, dimension/balloon/note counts). action=set: on one sheet+view change scale (decimal, e.g. 0.25 = 1:4), display (shaded = mode 3 with edges, hidden_lines_removed, hidden_greyed, wireframe) and/or center_mm [x,y] on the sheet; rotate_deg (v3.38) turns the view in the sheet plane (e.g. 90 lays a tall flat pattern down, as the exercise sheets draw it); attached dimensions and notes move and scale with the view. break_alignment true (v3.17) takes the view out of the line with its parent first, so center_mm can put it anywhere. action=fix_sheet_scale: set every sheet scale to 1:1 keeping each view scale (inserting views changes the sheet scale and shrinks frames/title blocks). action=section (v3.9): section view of sheet+view cut by a straight line, direction horizontal or vertical on the sheet, through_mm = a point in MODEL coordinates the cut passes through (e.g. a hole centre; default the middle of the view), label (default next free letter), position_mm of the new view on the sheet (default beside the parent), flip reverses the viewing direction. action=detail (v3.10): detail view (vista de detalle) of sheet+view: a circle of radius_mm (MODEL mm) around through_mm (MODEL point; default the middle of the view), magnified to scale (default twice the parent scale, e.g. 2 = 2:1), label (default next free letter), position_mm or the nearest free spot of the sheet. action=auxiliary (v3.46): auxiliary view (vista auxiliar) of sheet+view seen square to one straight edge (edge = index from sw_drawing_dimension probe), as exercise sheets draw an inclined flange (VIEW A); label, position_mm (default beside the edge), flip looks from the other side. Unsaved until sw_save.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
 | `document_id` | string | yes |  |
-| `action` | `list` \\| `set` \\| `fix_sheet_scale` \\| `section` \\| `detail` | yes |  |
+| `action` | `list` \\| `set` \\| `fix_sheet_scale` \\| `section` \\| `detail` \\| `auxiliary` | yes |  |
+| `edge` | number (>= 0, <= 100000) |  |  |
 | `radius_mm` | number (> 0, <= 10000) |  |  |
 | `through_mm` | array of number (>= -100000, <= 100000) (3) |  |  |
 | `direction` | `horizontal` \\| `vertical` |  |  |
@@ -1434,6 +1508,7 @@ DRAWING sheets and views. action=list: every sheet (size mm, sheet scale) with i
 | `display` | `shaded` \\| `hidden_lines_removed` \\| `hidden_greyed` \\| `wireframe` |  |  |
 | `center_mm` | array of number (>= -5000, <= 5000) (2) |  |  |
 | `break_alignment` | boolean |  |  |
+| `rotate_deg` | number (>= -360, <= 360) |  |  |
 | `keep_broken` | boolean |  | Keep the result even if it breaks other features/mates (default: it is undone automatically and verified). sw_save then refuses to save until fixed. |
 
 ### `sw_measure_sheet`
@@ -1466,6 +1541,14 @@ v3.14 Part-level color (MaterialPropertyValues) without touching geometry, mass 
 | `max_faces` | integer (>= 1, <= 5000) |  |  |
 | `probe_mm` | array of number (>= -100000, <= 100000) (3) |  |  |
 | `keep_broken` | boolean |  | Keep the result even if it breaks other features/mates (default: it is undone automatically and verified). sw_save then refuses to save until fixed. |
+
+### `sw_autosave`
+
+v3.40 Autoguardado: every 5 minutes (SW_AUTOSAVE_MIN, 0 = off) the MCP saves a COPY of each document it has open with unsaved changes in generated\autosave\<file>\<file> autoguardado 1..3 (the oldest of the three is overwritten). The open document, its file and its save state are never changed, so a half-made model never replaces the real one. action now: copy them now. action list: the copies, when each was saved and when its original was last saved (a copy newer than the original holds work the original does not have; after a crash open it with sw_open_copy or copy it over the original).
+
+| Option | Type / values | Required | Notes |
+|---|---|---|---|
+| `action` | `now` \\| `list` |  |  |
 
 ### `sw_boundary`
 
@@ -1506,11 +1589,13 @@ Compare measured solid volume against a positive target in mm^3 with an explicit
 
 ### `sw_export`
 
-Export complete managed part/assembly to NEW STEP, STL, Parasolid or IGES, or drawing to PDF, DXF or DWG, in generated (sheet metal flat patterns: sw_sheet_metal export_flat). Uses current SolidWorks export preferences; STEP/Parasolid preferred for precise solids, STL is a mesh. Refuses overwrites.
+Export complete managed part/assembly to NEW STEP, STL, Parasolid or IGES, or drawing to PDF, DXF or DWG, in generated (sheet metal flat patterns: sw_sheet_metal export_flat). Uses current SolidWorks export preferences; STEP/Parasolid preferred for precise solids, STL is a mesh. Refuses overwrites. v3.28 pdf {high_quality (default true), dpi 72-1200 (default 600 or more with high_quality)}: a drawing PDF with sharp pictures (title-block logos); both SolidWorks preferences are set only for this export and put back (pdf_quality reports them). v3.29 STL keeps the MODEL coordinates (before it was moved to positive space), binary, mm, an assembly in one file; stl {translate_positive, deviation_mm 0.001-10 and angle_deg 0.5-45 (custom quality, finer is smaller), units mm\|cm\|m\|in\|ft, binary}; the result stl gives the quality used, preferences_restored and the written file read back (triangles, box_mm) to check the placement.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
 | `document_id` | string | yes |  |
+| `pdf` | object |  |  |
+| `stl` | object |  |  |
 | `name` | string | yes |  |
 
 ### `sw_export_batch`
@@ -1525,7 +1610,7 @@ v3.9 Export several documents to several formats in ONE call: every document_id 
 
 ### `sw_feature_info` (read-only)
 
-Read-only definition of one feature to understand a warning/error the API only reports as a code: type, error/warning, suppression, parents and children; extrusions: end conditions, depths, both directions, reverse, merge, thin, start (from), scope; sketches: what it sits on, status, segments, contours, construction count.
+Read-only definition of one feature to understand a warning/error the API only reports as a code: type, error/warning, suppression, parents and children; extrusions: end conditions, depths, both directions, reverse, merge, thin, start (from), scope; sketches: what it sits on, status, segments, contours, construction count. v3.47 dimensions: every dimension of the feature (name for sw_set_dimension, value mm or deg).
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
@@ -1561,7 +1646,7 @@ v3.22 Does the part sit like the drawing isometric? Compares the lines of the is
 
 ### `sw_mass_check` (read-only)
 
-READ-ONLY mass and center-of-mass verification of a part or assembly (exam check: masa y centro de masa X,Y,Z). Reports mass, volume, density and center of mass in length_units mm\|cm\|m\|in and mass_units g\|kg\|lb, optionally relative to a coordinate_system of the model; compares with reference {mass, volume_mm3, center_of_mass [x,y,z]} from the drawing with mass_tolerance_percent (default 0.5 = user rule: under 0.5 % is not corrected) and, per center-of-mass component, com_tolerance_percent of the drawing value (default 0.5) OR com_tolerance absolute (default 0.05 mm in length_units), whichever is larger; lists every part (material, density, count, mass per instance, overrides, hidden/suppressed/lightweight) and possible causes of a difference (unit mix-up, origin offset, swapped axes, missing/extra parts, density a part would need, hidden components). expected_materials [{part, material}] checks each part against the drawing table material (Spanish or English SolidWorks library name, e.g. Hierro dúctil = Ductile Iron; same library id or density). With no reference values (exam day) use it plus coordinate_system (sw_coordinate_system at the drawing ORIGIN). Never changes dimensions or materials to force a result.
+READ-ONLY mass and center-of-mass verification of a part or assembly (exam check: masa y centro de masa X,Y,Z). Reports mass, volume, density and center of mass in length_units mm\|cm\|m\|in and mass_units g\|kg\|lb, optionally relative to a coordinate_system of the model; compares with reference {mass, volume_mm3, center_of_mass [x,y,z]} from the drawing with mass_tolerance_percent (default 0.5 = user rule: under 0.5 % is not corrected) and, per center-of-mass component, com_tolerance_percent of the drawing value (default 0.5) OR com_tolerance absolute (default 0.05 mm in length_units), whichever is larger; lists every part (material, density, count, mass per instance, overrides, hidden/suppressed/lightweight) and possible causes of a difference (unit mix-up, origin offset, swapped axes, missing/extra parts, density a part would need, hidden components). expected_materials [{part, material}] checks each part against the drawing table material (Spanish or English SolidWorks library name, e.g. Hierro dúctil = Ductile Iron; same library id or density; a material of a custom .sldmat database in the registered material folders is ok when the part has exactly that name, checked against the density of its database). With no reference values (exam day) use it plus coordinate_system (sw_coordinate_system at the drawing ORIGIN). Never changes dimensions or materials to force a result.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
@@ -1577,7 +1662,7 @@ READ-ONLY mass and center-of-mass verification of a part or assembly (exam check
 
 ### `sw_pack_and_go`
 
-Pack and Go a SAVED managed assembly or drawing into generated/packs/<folder_name> (flattened, includes referenced parts), then verify that every referenced file exists inside the package and optionally create <folder_name>.zip. Refuses existing destinations. Returns failures, missing references, sizes and how many stored last-saved paths still point elsewhere (informational; an isolated open loads from the package folder). v3.14 delivery: deliver_to (a NEW folder directly inside the user Downloads, never overwritten) packs it again there with main_name (new main file name) and rename {"old.SLDPRT":"new.SLDPRT"}, verifies every reference of the delivered main file is inside that folder, zip makes <deliver_to>.zip too, and open_visible closes the managed source (its document_id stops being valid; the same part names cannot be open twice) and opens the delivery visible and maximized (not a managed document).
+Pack and Go a SAVED managed assembly or drawing into generated/packs/<folder_name> (flattened, includes referenced parts), then verify that every referenced file exists inside the package and optionally create <folder_name>.zip. Refuses existing destinations. Returns failures, missing references, sizes and how many stored last-saved paths still point elsewhere (informational; an isolated open loads from the package folder). v3.14 delivery: deliver_to (a NEW folder directly inside the user Downloads, never overwritten) packs it again there with main_name (new main file name) and rename {"old.SLDPRT":"new.SLDPRT"}, verifies every reference of the delivered main file is inside that folder by file name (v3.28: with the sources still open SolidWorks answers their in-memory paths, which gave a false ok:false; those go to stored_paths_pointing_elsewhere and open_with_same_name, informational), zip makes <deliver_to>.zip too, and open_visible closes the managed source (its document_id stops being valid; the same part names cannot be open twice) and opens the delivery visible and maximized (not a managed document), then checks what it loaded: isolated_open_verified, loaded_outside.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
@@ -1651,7 +1736,7 @@ v3.11 Record what this session does and turn it into a recipe the next chat can 
 
 ### `sw_surface`
 
-v3.19 The Surfaces tab (Superficies), one action per call, on a managed part; points are part mm and pick the face (0.05 mm), edge (0.5 mm) or surface body they lie on. Make: extrude (sketch, depth_mm, mid_plane or depth2_mm, reverse, cap_ends; v3.20 end up_to_surface or offset_from_surface stops at the face through up_to_point_mm, offset_mm and offset_reverse for the offset), revolve (sketch with ONE construction line, angle_deg), planar (closed sketch, inner loops make holes, or edge_points_mm), loft (profiles, up to 50 in order, guides, closed; v3.24 a guide can be {sketch, segments} and loft_check {profiles, guides} says, without building, whether each guide is one joined open chain and how far it passes from each profile (a failed loft with guides adds it to the error); v3.21 start_tangency and end_tangency none\|normal: two lofts that share a profile meet without a crease when both are normal there), sweep (profile, path, guides), offset (face_points_mm, distance_mm; 0 copies the face), ruled (edge_points_mm, distance_mm, ruled_type, angle_deg; v3.22 tangent works with the edges at mark 4, normal on an edge of a flat face is made as a wall extruded along the face normal, and on a curved edge that lies in a plane (a tube rim) as a flat band like radiate, on a part plane parallel to it, along the face normal first), fill (edge_points_mm of a closed boundary, form_solid, knit), v3.22 boundary (Superficie limite: profiles = 2 or more sketches in order, open or closed, guides optional; or edge_points_mm, one point on each edge to join), radiate (edge_points_mm, tool_plane_index the plane it grows parallel to, distance_mm, reverse for the inner side, tangent_propagate; the API makes nothing, so the band is drawn: a plane through the edge, converted edges offset distance_mm, a planar surface), mid_surface (face_points_mm in pairs of facing faces of a solid, or none for every pair; position 0 to 1, default 0.5; chosen pairs of flat parallel faces or coaxial cylinders are made as an offset of the first face of each pair toward the second by position times the gap, otherwise every pair of that solid), freeform (face_point_mm, freeform_curves [{direction 0\|1, at 0..1, points [{at 0..1, offset_mm}]}]: the face is pushed by those points), flatten (Aplanar: face_points_mm, up_to_point_mm the vertex that stays, tears, accuracy). v3.23 Curves (Curvas): curve_points (Curva por puntos XYZ: points_mm in order, closed), curve_composite (Curva compuesta: curves = names of sketches or curves and/or edge_points_mm, touching end to end), curve_projected (Curva proyectada: sketch onto the faces at face_points_mm, reverse flips the direction; or onto_sketch, sketch on sketch); each returns curve with length_mm, closed and ends_mm, and its feature name works as the path of a sweep (run in SolidWorks); as a guide of loft or boundary it is not run yet. Edit: trim (keep_points_mm on each piece to keep; tool_points_mm, tool_sketch or tool_plane_index, or mutual=true; target_points_mm optional; v3.22 a plane also cuts a closed tube, along or across), untrim (face_point_mm), extend (edge_points_mm, distance_mm, linear), knit (body_points_mm or all surfaces, form_solid, gap_tolerance_mm), delete_face (face_points_mm, mode delete\|patch\|fill\|fill_tangent; points on every face of a surface body delete that body with Delete/Keep Body), delete_hole (edge_points_mm, one edge of each hole), replace_face (face_points_mm to replace, body_point_mm of the new surface). Solid: thicken and thicken_cut (body_point_mm, thickness_mm, side side1\|side2\|both, fill_volume), cut_with_surface (body_point_mm, reverse keeps the other side), v3.21 join (face_point_mm on the flat face where two solids touch, inside the contact area: a small square there, size_mm default 1, is thickened both ways thickness_mm default 0.2 and fuses them into one solid without adding volume; this replaces Combine, which surfaces-only refuses). inspect (read only) lists every surface body with its area and OPEN edges (where they are): a gap that keeps a knit from forming a solid shows there first. v3.26 hide / show (body_points_mm, a point on each surface body) hide or show surface bodies like Ocultar in the tree (helper surfaces), saved with the part; show also finds hidden ones. mode (on=true\|false) turns surfaces-only on for this document: until it is turned off, tools of the Features tab (extrude, cut, revolve, loft, sweep, boundary, shell, chamfer, patterns, mirror, hole wizard, rib, draft, dome, wrap, combine, part_build...) refuse it; sketches, reference geometry, curves, sw_fillet (Redondeo is also in the Surfaces tab), material, mass and save still work. A trim lists WARNING when a target came out whole. v3.22 a closed tube (a hole wall) trims with a plane (tool_plane_index), a sketch, or a planar tool surface that covers it; two closed tubes trim each other with mutual=true (split lines: each extruded tube projects its sketch onto the other, then the pieces without a keep point are deleted); mutual with only keep_points_mm uses the surfaces that hold them. If a closed tool still fails, knit without it and make that hole with thicken_cut of a planar disk. A knit with form_solid that leaves no solid is an error that lists the open edges. Unsaved until sw_save.
+v3.19 The Surfaces tab (Superficies), one action per call, on a managed part; points are part mm and pick the face (0.05 mm), edge (0.5 mm) or surface body they lie on. Make: extrude (sketch, depth_mm, mid_plane or depth2_mm, reverse, cap_ends; v3.20 end up_to_surface or offset_from_surface stops at the face through up_to_point_mm, offset_mm and offset_reverse for the offset), revolve (sketch with ONE construction line, angle_deg), planar (closed 2D sketch, inner loops make holes, or edge_points_mm: v3.30 one point on an open edge of a surface body, even a corner, takes its whole open boundary, so one point caps a loft end; a failure says how far the loop is out of plane), loft (profiles, up to 50 in order, guides, closed; v3.24 a guide can be {sketch, segments} and loft_check {profiles, guides} says, without building, whether each guide is one joined open chain and how far it passes from each profile (a failed loft with guides adds it to the error); v3.21 start_tangency and end_tangency none\|normal: two lofts that share a profile meet without a crease when both are normal there), sweep (profile, path, guides), offset (face_points_mm, distance_mm; 0 copies the face), ruled (edge_points_mm, distance_mm, ruled_type, angle_deg; v3.22 tangent works with the edges at mark 4, normal on an edge of a flat face is made as a wall extruded along the face normal, and on a curved edge that lies in a plane (a tube rim) as a flat band like radiate, on a part plane parallel to it, along the face normal first), fill (edge_points_mm of a closed boundary, form_solid, knit; v3.31 contact contact\|tangent\|curvature to the faces of those edges: tangent on a tube end makes a dome; v3.33 profiles = open sketches that close the boundary together with single edges, e.g. one seam edge plus two sketches), v3.22 boundary (Superficie limite: profiles = 2 or more sketches in order, open or closed, guides optional; or edge_points_mm, one point on each edge to join), radiate (edge_points_mm, tool_plane_index the plane it grows parallel to, distance_mm, reverse for the inner side, tangent_propagate; the API makes nothing, so the band is drawn: a plane through the edge, converted edges offset distance_mm, a planar surface), mid_surface (face_points_mm in pairs of facing faces of a solid, or none for every pair; position 0 to 1, default 0.5; chosen pairs of flat parallel faces or coaxial cylinders are made as an offset of the first face of each pair toward the second by position times the gap, otherwise every pair of that solid), freeform (face_point_mm, freeform_curves [{direction 0\|1, at 0..1, points [{at 0..1, offset_mm}]}]: the face is pushed by those points), flatten (Aplanar: face_points_mm, up_to_point_mm the vertex that stays, tears, accuracy). v3.23 Curves (Curvas): curve_points (Curva por puntos XYZ: points_mm in order, closed), curve_composite (Curva compuesta: curves = names of sketches or curves and/or edge_points_mm, touching end to end), curve_projected (Curva proyectada: sketch onto the faces at face_points_mm, reverse flips the direction; or onto_sketch, sketch on sketch); each returns curve with length_mm, closed and ends_mm, and its feature name works as the path of a sweep (run in SolidWorks); as a guide of loft or boundary it is not run yet. Edit: trim (keep_points_mm on each piece to keep; tool_points_mm, tool_sketch or tool_plane_index, or mutual=true; target_points_mm optional; v3.22 a plane also cuts a closed tube, along or across), untrim (face_point_mm), extend (edge_points_mm, distance_mm, linear), knit (body_points_mm or all surfaces, form_solid, gap_tolerance_mm), delete_face (face_points_mm, mode delete\|patch\|fill\|fill_tangent; points on every face of a surface body delete that body with Delete/Keep Body), delete_hole (edge_points_mm, one edge of each hole), replace_face (face_points_mm to replace, body_point_mm of the new surface). Solid: thicken and thicken_cut (body_point_mm, thickness_mm, side side1\|side2\|both, fill_volume), cut_with_surface (body_point_mm, reverse keeps the other side; v3.29 target_points_mm: a point ON a face of each solid to cut, so another body left whole on the removed side no longer makes it fail), v3.21 join (face_point_mm on the flat face where two solids touch, inside the contact area: a small square there, size_mm default 1, is thickened both ways thickness_mm default 0.2 and fuses them into one solid without adding volume; this replaces Combine, which surfaces-only refuses). inspect (read only) lists every surface body with its area and OPEN edges (where they are): a gap that keeps a knit from forming a solid shows there first. v3.26 hide / show (body_points_mm, a point on each surface body) hide or show surface bodies like Ocultar in the tree (helper surfaces), saved with the part; show also finds hidden ones. mode (on=true\|false) turns surfaces-only on for this document: until it is turned off, tools of the Features tab (extrude, cut, revolve, loft, sweep, boundary, shell, chamfer, patterns, mirror, hole wizard, rib, draft, dome, wrap, combine, part_build...) refuse it; sketches, reference geometry, curves, sw_fillet (Redondeo is also in the Surfaces tab), material, mass and save still work. A trim lists WARNING when a target came out whole. v3.22 a closed tube (a hole wall) trims with a plane (tool_plane_index), a sketch, or a planar tool surface that covers it; two closed tubes trim each other with mutual=true (split lines: each extruded tube projects its sketch onto the other, then the pieces without a keep point are deleted); mutual with only keep_points_mm uses the surfaces that hold them. If a closed tool still fails, knit without it and make that hole with thicken_cut of a planar disk. A knit with form_solid that leaves no solid is an error that lists the open edges. Unsaved until sw_save.
 
 | Option | Type / values | Required | Notes |
 |---|---|---|---|
@@ -1681,6 +1766,7 @@ v3.19 The Surfaces tab (Superficies), one action per call, on a managed part; po
 | `thickness_mm` | number (>= 0, <= 10000) |  |  |
 | `side` | `side1` \\| `side2` \\| `both` |  |  |
 | `fill_volume` | boolean |  |  |
+| `contact` | `contact` \\| `tangent` \\| `curvature` |  |  |
 | `form_solid` | boolean |  |  |
 | `knit` | boolean |  |  |
 | `merge_faces` | boolean |  |  |
@@ -1725,6 +1811,29 @@ v3.25 Put named features of a managed part (reference planes, sketches...) in on
 |---|---|---|---|
 | `document_id` | string | yes |  |
 | `features` | array of string | yes |  |
+| `keep_broken` | boolean |  | Keep the result even if it breaks other features/mates (default: it is undone automatically and verified). sw_save then refuses to save until fixed. |
+
+### `sw_weldment`
+
+v3.33 Piezas soldadas (weldments) on a managed part. action profiles: installed library (no standard = list standards; standard = its types; standard + type = its sizes). action member: Miembro estructural from the installed profile library, standard (folder, e.g. iso, ansi, DIN, GB), type (.sldlfp name, e.g. "square tube", "u", "l-e") and size (its configuration, e.g. "12", "40 x 40 x 4"; profile_path for a custom .sldlfp). groups [{sketches [names, 2D or 3D], segment_points_mm (a point ON each sketch segment, part mm; omitted = every non-construction segment of those sketches), angle_deg (profile rotation), mirror (none\|horizontal\|vertical), corner (miter default\|butt1\|butt2\|none), gap_mm}]; one group = one set of connected segments with the same corner treatment. connected simple\|coped. The profile is placed by its default pierce point unless the group gives locate (a named point of the profile box: center, top_center, bottom_center, left_center, right_center, top_left, top_right, bottom_left, bottom_right) or locate_mm [x,y] (a point of the profile sketch; action profile_points {feature} lists them) for Ubicar perfil. action trim: Recortar/extender, trim_points_mm (a point ON a face of each body to trim) against boundary_points_mm (bodies used as the boundary), end trim (default)\|miter\|butt1\|butt2, coped, gap_mm. action cut_list: updates the cut list and returns its items (quantity, description, length, angles, bodies) to compare with a drawing table. v3.34 action cut_list_props: items [{item (cut-list item name) or point_mm (a point ON a face of one of its bodies), properties {name: text}}] sets text properties of cut-list items, e.g. DESCRIPTION "BASE PLATE" and LENGTH "100X100X10" of plates that are not structural members (a property with the same name in any accent/case, e.g. Descripcion, is overwritten). member and trim also return the cut list. Everything this call creates is removed if it fails. Unsaved until sw_save.
+
+| Option | Type / values | Required | Notes |
+|---|---|---|---|
+| `document_id` | string | yes |  |
+| `action` | `profiles` \\| `member` \\| `trim` \\| `cut_list` \\| `cut_list_props` \\| `profile_points` | yes |  |
+| `feature` | string |  | Optional for new features: omit it to keep the SolidWorks default tree name (features are never renamed). Required when referring to an existing feature or sketch. |
+| `items` | array of object |  |  |
+| `standard` | string |  |  |
+| `type` | string |  |  |
+| `size` | string |  |  |
+| `profile_path` | string |  |  |
+| `connected` | `simple` \\| `coped` |  |  |
+| `groups` | array of object |  |  |
+| `trim_points_mm` | array of array of number (>= -100000, <= 100000) (3) |  |  |
+| `boundary_points_mm` | array of array of number (>= -100000, <= 100000) (3) |  |  |
+| `end` | `trim` \\| `miter` \\| `butt1` \\| `butt2` |  |  |
+| `coped` | boolean |  |  |
+| `gap_mm` | number (>= 0, <= 1000) |  |  |
 | `keep_broken` | boolean |  | Keep the result even if it breaks other features/mates (default: it is undone automatically and verified). sw_save then refuses to save until fixed. |
 
 ### `sw_wrap`

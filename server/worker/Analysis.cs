@@ -72,6 +72,7 @@ partial class Worker {
    var dirtyRefs=DirtyOpen(files);if(dirtyRefs.Length>0)throw new Exception("Save these open documents first; Pack and Go copies saved files only: "+string.Join(", ",dirtyRefs)+(autoSaved.Count>0?" (saved automatically: "+string.Join(", ",autoSaved)+")":""));
    var clash=files.GroupBy(f=>Path.GetFileName(f),StringComparer.OrdinalIgnoreCase).Where(g=>g.Count()>1).Select(g=>g.Key).ToArray();
    if(clash.Length>0)throw new Exception("Flattening would merge different files with the same name: "+string.Join(", ",clash));
+   if(a.ContainsKey("deliver_to")){Dictionary<string,string> r0;string[] d0;string m0;DeliverPlan(d,a,files,out r0,out d0,out m0);}
    NoLinks(PackRoot);
    Directory.CreateDirectory(dest);if(!pg.SetSaveToName(true,dest))throw new Exception("SetSaveToName failed");
    var status=(int[])d.Extension.SavePackAndGo(pg)??new int[0];
@@ -98,17 +99,25 @@ partial class Worker {
  // delivered main file must be inside it. zip: also <folder>.zip beside it. open_visible: close the managed source (the same part
  // names cannot be open twice) and open the delivery in this SolidWorks, visible and maximized. The opened delivery is NOT a
  // managed document (no document_id): it is the user's file.
- static object Deliver(IModelDoc2 d,Dictionary<string,object> a,string[] files,out bool delivered){
+ // v3.29: every deliver_to check runs BEFORE the package folder is made (pack_and_go calls it early), so a bad deliver_to,
+ // rename or main_name no longer leaves generated\packs\<folder_name> behind and the same call can simply be retried.
+ static string DeliverPlan(IModelDoc2 d,Dictionary<string,object> a,string[] files,out Dictionary<string,string> ren,out string[] dst,out string mainSrc){
   string downloads=Path.GetFullPath(Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile),"Downloads"));
-  string to=Path.GetFullPath(Str(a,"deliver_to"));
-  if(!Path.IsPathRooted(Str(a,"deliver_to"))||!to.StartsWith(downloads+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||Path.GetDirectoryName(to).TrimEnd('\\')!=downloads.TrimEnd('\\'))throw new Exception("deliver_to: a new folder directly inside "+downloads);
+  string given=Str(a,"deliver_to");
+  if(!Path.IsPathRooted(given)||given.StartsWith("\\"))throw new Exception("deliver_to needs an ABSOLUTE path of a new folder directly inside "+downloads+" (for example "+downloads+"\\"+given.Trim('\\','/')+"); nothing was copied");
+  string to=Path.GetFullPath(given);
+  if(!to.StartsWith(downloads+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||Path.GetDirectoryName(to).TrimEnd('\\')!=downloads.TrimEnd('\\'))throw new Exception("deliver_to: a new folder directly inside "+downloads+"; nothing was copied");
   if(Directory.Exists(to)||File.Exists(to)||File.Exists(to+".zip"))throw new Exception("deliver_to already exists (never overwritten): "+to);
-  var ren=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+  ren=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
   if(a.ContainsKey("rename"))foreach(var kv in (Dictionary<string,object>)a["rename"]){string nv=Convert.ToString(kv.Value);if(nv.IndexOfAny(Path.GetInvalidFileNameChars())>=0||!Path.GetExtension(nv).Equals(Path.GetExtension(kv.Key),StringComparison.OrdinalIgnoreCase))throw new Exception("rename "+kv.Key+": a file name with the same extension");ren[kv.Key]=nv;}
-  string mainSrc=d.GetPathName();if(a.ContainsKey("main_name")){string mn=Str(a,"main_name");if(mn.IndexOfAny(Path.GetInvalidFileNameChars())>=0)throw new Exception("main_name: a file name");if(!Path.HasExtension(mn))mn+=Path.GetExtension(mainSrc);ren[Path.GetFileName(mainSrc)]=mn;}
-  var dst=files.Select(f=>Path.Combine(to,ren.ContainsKey(Path.GetFileName(f))?ren[Path.GetFileName(f)]:Path.GetFileName(f))).ToArray();
+  mainSrc=d.GetPathName();if(a.ContainsKey("main_name")){string mn=Str(a,"main_name");if(mn.IndexOfAny(Path.GetInvalidFileNameChars())>=0)throw new Exception("main_name: a file name");if(!Path.HasExtension(mn))mn+=Path.GetExtension(mainSrc);ren[Path.GetFileName(mainSrc)]=mn;}
+  var rn=ren;dst=files.Select(f=>Path.Combine(to,rn.ContainsKey(Path.GetFileName(f))?rn[Path.GetFileName(f)]:Path.GetFileName(f))).ToArray();
   var dup=dst.GroupBy(x=>x,StringComparer.OrdinalIgnoreCase).Where(g=>g.Count()>1).Select(g=>Path.GetFileName(g.Key)).ToArray();if(dup.Length>0)throw new Exception("rename gives two files the same name: "+string.Join(", ",dup));
   var unknown=ren.Keys.Where(k=>!files.Any(f=>Path.GetFileName(f).Equals(k,StringComparison.OrdinalIgnoreCase))).ToArray();if(unknown.Length>0)throw new Exception("rename: not in the package: "+string.Join(", ",unknown));
+  return to;
+ }
+ static object Deliver(IModelDoc2 d,Dictionary<string,object> a,string[] files,out bool delivered){
+  Dictionary<string,string> ren;string[] dst;string mainSrc;string to=DeliverPlan(d,a,files,out ren,out dst,out mainSrc);
   Directory.CreateDirectory(to);
   var pg=(PackAndGo)d.Extension.GetPackAndGo();pg.IncludeDrawings=false;pg.IncludeSimulationResults=false;pg.IncludeToolboxComponents=true;pg.FlattenToSingleFolder=true;
   object names;pg.GetDocumentNames(out names);var src=(string[])names??new string[0];
@@ -117,20 +126,37 @@ partial class Worker {
   var st=(int[])d.Extension.SavePackAndGo(pg)??new int[0];
   string main=map[Array.FindIndex(src,x=>x.Equals(mainSrc,StringComparison.OrdinalIgnoreCase))];
   var deps=sw.GetDocumentDependencies2(main,true,false,false) as string[]??new string[0];var refs=new List<string>();for(int i=1;i<deps.Length;i+=2)refs.Add(deps[i]);
-  var outside=refs.Where(r=>!Path.GetDirectoryName(Path.GetFullPath(r)).Equals(to,StringComparison.OrdinalIgnoreCase)||!File.Exists(r)).ToArray();
-  bool ok=st.All(x=>x==0)&&File.Exists(main)&&outside.Length==0;delivered=ok;
+  // v3.28 (cohete C1): while the sources are still open, GetDocumentDependencies2 answers the paths of the documents in MEMORY
+  // (the working folder), so checking those paths gave ok:false for a delivery that loads fine on its own (tested with everything
+  // closed). As in the package check: ok = every referenced file NAME (after rename) is in the delivery and not empty; the stored
+  // paths are informational, and the documents open now under a delivered name are listed.
+  Func<string,string> deliveredName=r=>{string n=Path.GetFileName(r);return ren.ContainsKey(n)?ren[n]:n;};
+  var missing=refs.Select(deliveredName).Concat(map.Select(Path.GetFileName)).Where(n=>!File.Exists(Path.Combine(to,n))||new FileInfo(Path.Combine(to,n)).Length==0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+  var elsewhere=refs.Where(r=>!Path.GetDirectoryName(Path.GetFullPath(r)).Equals(to,StringComparison.OrdinalIgnoreCase)).Select(Path.GetFileName).ToArray();
+  var dnames=new HashSet<string>(map.Select(Path.GetFileName).Concat(src.Select(Path.GetFileName)),StringComparer.OrdinalIgnoreCase);
+  Func<string[]> openOutside=()=>((object[])sw.GetDocuments()??new object[0]).OfType<IModelDoc2>().Select(x=>x.GetPathName()).Where(p=>!string.IsNullOrEmpty(p)&&dnames.Contains(Path.GetFileName(p))&&!Path.GetDirectoryName(Path.GetFullPath(p)).Equals(to,StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+  var sameName=openOutside();
+  bool ok=st.All(x=>x==0)&&File.Exists(main)&&new FileInfo(main).Length>0&&missing.Length==0;delivered=ok;
   string zip=null;if(ok&&a.ContainsKey("zip")&&Convert.ToBoolean(a["zip"])){zip=to+".zip";System.IO.Compression.ZipFile.CreateFromDirectory(to,zip,System.IO.Compression.CompressionLevel.Optimal,true);}
-  bool opened=false;string openNote=null;
+  bool opened=false;string openNote=null;string[] loadedOutside=null;bool isolated=false;
   if(ok&&a.ContainsKey("open_visible")&&Convert.ToBoolean(a["open_visible"])){
    // close the source and its open managed parts first (same names cannot be open twice); never a document with unsaved changes
    var closing=new List<string>{mainSrc};closing.AddRange(src);
    foreach(var p in closing.Distinct(StringComparer.OrdinalIgnoreCase)){var od=sw.GetOpenDocumentByName(p) as IModelDoc2;if(od==null||od.GetSaveFlag()||!InsideRoot(od.GetPathName()))continue;
     foreach(var k in owned.Where(kv=>ReferenceEquals(kv.Value,od)).Select(kv=>kv.Key).ToList())owned.Remove(k);sw.CloseDoc(od.GetTitle());}
    int e=0,w=0;var o=(IModelDoc2)sw.OpenDoc6(main,main.EndsWith(".slddrw",StringComparison.OrdinalIgnoreCase)?3:2,0,"",ref e,ref w);
-   if(o!=null){sw.ActivateDoc3(o.GetTitle(),false,0,ref e);try{o.ShowNamedView2("",7);}catch{}o.ViewZoomtofit2();sw.Visible=true;sw.FrameState=(int)swWindowState_e.swWindowMaximized;opened=true;}
+   if(o!=null){sw.ActivateDoc3(o.GetTitle(),false,0,ref e);try{o.ShowNamedView2("",7);}catch{}o.ViewZoomtofit2();sw.Visible=true;sw.FrameState=(int)swWindowState_e.swWindowMaximized;opened=true;
+    // what the opened delivery really loaded: open documents and (assembly) components under a delivered name from another folder
+    var lo=openOutside().ToList();var asm=o as IAssemblyDoc;
+    if(asm!=null)foreach(var c in ((object[])asm.GetComponents(false)??new object[0]).OfType<IComponent2>()){string cp=c.GetPathName();if(!string.IsNullOrEmpty(cp)&&!Path.GetDirectoryName(Path.GetFullPath(cp)).Equals(to,StringComparison.OrdinalIgnoreCase))lo.Add(cp);}
+    loadedOutside=lo.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();isolated=loadedOutside.Length==0;
+    if(!isolated)openNote="The opened delivery loaded "+loadedOutside.Length+" file(s) from outside its folder (documents with the same names were still open, e.g. with unsaved changes): close them and reopen "+main;}
    else openNote="OpenDoc6 failed ("+e+"); open "+main+" by hand";
   }
-  return new{ok=ok,folder=to,main_document=main,files=map.Select(Path.GetFileName).ToArray(),references_outside=outside,zip=zip,opened_visible=opened,open_note=openNote,
-   note=opened?"The source was closed (its document_id is no longer valid); the delivery is open, visible and maximized, and is not a managed document.":null};
+  return new{ok=ok,folder=to,main_document=main,files=map.Select(Path.GetFileName).ToArray(),references_missing=missing,stored_paths_pointing_elsewhere=elsewhere,open_with_same_name=sameName,
+   zip=zip,opened_visible=opened,isolated_open_verified=isolated,loaded_outside=loadedOutside,open_note=openNote,
+   note=(opened?"The source was closed (its document_id is no longer valid); the delivery is open, visible and maximized, and is not a managed document. ":"")+
+    "ok = every document copied and every referenced file present (non-empty) in the delivery. stored_paths_pointing_elsewhere is informational: with the sources open SolidWorks answers their paths in memory."+
+    (!opened&&sameName.Length>0?" Documents with the same names are open now, so an open of the delivery here would use them: open_visible closes the sources and checks what the delivery loads.":"")};
  }
 }

@@ -49,9 +49,13 @@ partial class Worker {
    if(hidden.Count>0)doc.GraphicsRedraw2();
   }
   foreach(var n in names){
-   doc.ShowNamedView2("",PreviewViewIds[n]);doc.ViewZoomtofit2();string png=SaveViewPng(doc);
+   doc.ShowNamedView2("",PreviewViewIds[n]);doc.ViewZoomtofit2();
+   // v3.31 zoom_to (instructivo con barra de retroceso): frame one feature (a sketch) instead of the whole model, hidden bodies included
+   if(a.ContainsKey("zoom_to")){var zf=AllFeatures(doc).FirstOrDefault(x=>x.Name==Str(a,"zoom_to"));if(zf==null)throw new Exception("zoom_to: no feature "+Str(a,"zoom_to"));
+    doc.ClearSelection2(true);if(zf.Select2(false,0)){doc.ViewZoomToSelection();doc.ClearSelection2(true);if(mv!=null)mv.ZoomByFactor(2.5);}doc.ClearSelection2(true);doc.GraphicsRedraw2();}
+   string png=SaveViewPng(doc);
    // the minimized MCP window can fit the model to a frame other than the picture: zoom out and retake while it is cut off
-   for(int k=0;k<4&&ModelCutOff(png);k++){File.Delete(png);if(mv!=null)mv.ZoomByFactor(0.75);png=SaveViewPng(doc);}
+   for(int k=0;k<(a.ContainsKey("zoom_to")?8:4)&&ModelCutOff(png);k++){File.Delete(png);if(mv!=null)mv.ZoomByFactor(0.75);png=SaveViewPng(doc);}
    if(ModelCutOff(png))warnings.Add(n+": the model touches the picture border");
    paths.Add(png);
    if(faces==null)continue;

@@ -115,6 +115,8 @@ partial class Worker {
  // references (2.7 s on a plate with 37 holes). Same rules as the IR: nearest edge within 0.5 mm, no tie closer than 0.05 mm.
  static void SelectEdgesAt(IModelDoc2 d,object input){
   var all=new List<IEdge>();foreach(IBody2 b in (object[])((IPartDoc)d).GetBodies2(0,false)??new object[0])foreach(IEdge e in (object[])b.GetEdges()??new object[0])all.Add(e);
+  // v3.32 a part with only surface bodies (Superficies): use their edges
+  if(all.Count==0)foreach(IBody2 b in (object[])((IPartDoc)d).GetBodies2(1,false)??new object[0])foreach(IEdge e in (object[])b.GetEdges()??new object[0])all.Add(e);
   var pick=new List<IEdge>();int k=0;
   foreach(var it in Items(input)){var p=Items(it).Select(v=>Convert.ToDouble(v)/1000).ToArray();if(p.Length!=3)throw new Exception("edge_points_mm["+k+"]: [x,y,z] mm");
    var ranked=all.Select(e=>{var c=(double[])e.GetClosestPointOn(p[0],p[1],p[2]);return new{e,dist=c==null?double.MaxValue:Math.Sqrt(Math.Pow(c[0]-p[0],2)+Math.Pow(c[1]-p[1],2)+Math.Pow(c[2]-p[2],2))};}).OrderBy(x=>x.dist).ToList();
@@ -142,7 +144,13 @@ partial class Worker {
   d.ClearSelection2(true);foreach(var edge in edges)if(!((IEntity)edge).Select4(true,null))throw new Exception("Edge selection failed");
  }
  static void SaveNew(IModelDoc2 d,string path,bool copy=false){
-  int e=0,w=0;d.ClearSelection2(true);if(!d.Extension.SaveAs(path,0,copy?3:1,null,ref e,ref w)||e!=0)throw new Exception("SaveAs failed: "+e+" warnings: "+w);
+  int e=0,w=0;d.ClearSelection2(true);object exp=null;
+  // v3.35 a drawing saved as PDF always takes ALL its sheets (one page per sheet), whatever the PDF dialog had last
+  if(d.GetType()==(int)swDocumentTypes_e.swDocDRAWING&&path.EndsWith(".pdf",StringComparison.OrdinalIgnoreCase)){var dr=(IDrawingDoc)d;var names=(string[])dr.GetSheetNames()??new string[0];
+   if(names.Length>1){var pd=(IExportPdfData)sw.GetExportFileData((int)swExportDataFileType_e.swExportPdfData);
+    var arr=names.Select(n=>new System.Runtime.InteropServices.DispatchWrapper(dr.get_Sheet(n))).ToArray();
+    if(pd!=null&&pd.SetSheets((int)swExportDataSheetsToExport_e.swExportData_ExportSpecifiedSheets,arr))exp=pd;}}
+  if(!d.Extension.SaveAs(path,0,copy?3:1,exp,ref e,ref w)||e!=0)throw new Exception("SaveAs failed: "+e+" warnings: "+w);
   if(!File.Exists(path)||new FileInfo(path).Length==0)throw new Exception("SaveAs produced no file");
  }
  static string OutputPath(string name,string[] extensions){
@@ -222,6 +230,8 @@ partial class Worker {
       foreach(var sg in segs){sg.ConstructionGeometry=Flag(item,"construction");if(Flag(a,"fix_geometry")){d.ClearSelection2(true);sg.Select2(false,0);d.SketchAddConstraints("sgFIXED");}}
       continue;
      }
+     // v3.33 a sketch with ONE point is the last (or first) profile of a loft that ends in a point
+     if(kind=="point"){var p=Items(item["point_mm"]).Select(Convert.ToDouble).ToArray();if(d.SketchManager.CreatePoint(p[0]/1000,p[1]/1000,0)==null)throw new Exception("Sketch entity creation failed: point");if(Flag(a,"fix_geometry"))d.SketchAddConstraints("sgFIXED");continue;}
      if(kind=="circle"){var c=Items(item["center_mm"]).Select(Convert.ToDouble).ToArray();segment=(ISketchSegment)d.SketchManager.CreateCircleByRadius(c[0]/1000,c[1]/1000,0,Num(item,"radius_mm")/1000);}
      // v3.21 ellipse: radius_x_mm along local X and radius_y_mm along local Y, both turned angle_deg about the center
      if(kind=="ellipse"){var c=Items(item["center_mm"]).Select(Convert.ToDouble).ToArray();double rx=Num(item,"radius_x_mm"),ry=Num(item,"radius_y_mm"),an=(item.ContainsKey("angle_deg")?Num(item,"angle_deg"):0)*Math.PI/180;
@@ -231,7 +241,7 @@ partial class Worker {
      // v3.25 spline through points_mm (local mm); closed returns to the first point (a closed spline is a loft profile)
      if(kind=="spline"){var sp=Items(item["points_mm"]).Select(o=>Items(o).Select(Convert.ToDouble).ToArray()).ToList();if(sp.Count<2)throw new Exception("spline needs at least 2 points");if(Flag(item,"closed")){if(sp.Count<3)throw new Exception("closed spline needs at least 3 points");var s0=sp[0];var sl=sp[sp.Count-1];if(Math.Abs(s0[0]-sl[0])>1e-9||Math.Abs(s0[1]-sl[1])>1e-9)sp.Add(new[]{s0[0],s0[1]});}var flat=sp.SelectMany(p=>new[]{p[0]/1000,p[1]/1000,0.0}).ToArray();segment=(ISketchSegment)d.SketchManager.CreateSpline2(flat,false);}
      if(kind=="line"){var p=Items(item["start_mm"]).Select(Convert.ToDouble).ToArray();var q=Items(item["end_mm"]).Select(Convert.ToDouble).ToArray();if(p.SequenceEqual(q))throw new Exception("Zero-length line");segment=(ISketchSegment)d.SketchManager.CreateLine(p[0]/1000,p[1]/1000,0,q[0]/1000,q[1]/1000,0);}
-     if(kind=="arc"){var c=Items(item["center_mm"]).Select(Convert.ToDouble).ToArray();var p=Items(item["start_mm"]).Select(Convert.ToDouble).ToArray();var q=Items(item["end_mm"]).Select(Convert.ToDouble).ToArray();double rp=Math.Sqrt(Math.Pow(p[0]-c[0],2)+Math.Pow(p[1]-c[1],2)),rq=Math.Sqrt(Math.Pow(q[0]-c[0],2)+Math.Pow(q[1]-c[1],2));if(rp<0.000001||Math.Abs(rp-rq)>0.000001||p.SequenceEqual(q))throw new Exception("Arc endpoints must be distinct and equidistant from center");segment=(ISketchSegment)d.SketchManager.CreateArc(c[0]/1000,c[1]/1000,0,p[0]/1000,p[1]/1000,0,q[0]/1000,q[1]/1000,0,(short)(Flag(item,"clockwise")?-1:1));}
+     if(kind=="arc"){var c=Items(item["center_mm"]).Select(Convert.ToDouble).ToArray();var p=Items(item["start_mm"]).Select(Convert.ToDouble).ToArray();var q=Items(item["end_mm"]).Select(Convert.ToDouble).ToArray();double rp=Math.Sqrt(Math.Pow(p[0]-c[0],2)+Math.Pow(p[1]-c[1],2)),rq=Math.Sqrt(Math.Pow(q[0]-c[0],2)+Math.Pow(q[1]-c[1],2));if(rp<0.000001||Math.Abs(rp-rq)>0.001||p.SequenceEqual(q))throw new Exception("Arc endpoints must be distinct and equidistant from center");segment=(ISketchSegment)d.SketchManager.CreateArc(c[0]/1000,c[1]/1000,0,p[0]/1000,p[1]/1000,0,q[0]/1000,q[1]/1000,0,(short)(Flag(item,"clockwise")?-1:1));}
      if(segment==null)throw new Exception("Sketch entity creation failed: "+kind);segment.ConstructionGeometry=Flag(item,"construction");
      if(Flag(a,"fix_geometry")){d.ClearSelection2(true);segment.Select2(false,0);d.SketchAddConstraints("sgFIXED");}
     }
@@ -291,13 +301,27 @@ partial class Worker {
    if(type==4||type==5){var face=(Resolve(d,Str(a,"face_reference")) as IFace2) as IEntity;if(face==null)throw new Exception("face_reference must be a face (refresh sw_topology)");var sdf=(SelectData)((ISelectionMgr)d.SelectionManager).CreateSelectData();sdf.Mark=1;if(!face.Select4(true,sdf))throw new Exception("Cannot select the end face");}
    if(op=="extrude")f=d.FeatureManager.FeatureExtrusion3(!both,false,reverse,type,type2,type==5?Num(a,"offset_mm")/1000:depth,depth2,drafted,drafted&&both,draftOut,draftOut,draft,draft,offsetRev,false,false,false,Flag(a,"merge",true),true,true,t0,startOffset,flipStart);
    else f=d.FeatureManager.FeatureCut4(!both,false,reverse,type,type2,type==5?Num(a,"offset_mm")/1000:depth,depth2,drafted,drafted&&both,draftOut,draftOut,draft,draft,offsetRev,false,false,false,false,true,true,false,false,false,t0,startOffset,flipStart,true);
-   if(f==null)throw new Exception(op+" failed; check closed contours, direction and body intersection");Rename(f,name);result=new{feature=f.Name,inspection=Checked(d)};return true;
+   // v3.29: a failed cut can leave its sketch open for editing, which then blocked every tool (Doc guard); close it here
+   if(f==null){bool open=d.SketchManager.ActiveSketch!=null;if(open)try{d.SketchManager.InsertSketch(true);}catch{}d.ClearSelection2(true);
+    throw new Exception(op+" failed; check closed contours, direction and body intersection"+(open?" (its sketch was left open by SolidWorks and was closed again)":""));}
+   Rename(f,name);result=new{feature=f.Name,inspection=Checked(d)};return true;
   }
+  // v3.27 chamfer: flip, distance-distance, reference face measured and volume check (Chamfer.cs)
+  if(op=="chamfer"){NewName(d,a);return TryChamfer(d,a,out result);}
   if(op=="fillet"||op=="chamfer"){
    string name=NewName(d,a);if(a.ContainsKey("edge_points_mm"))SelectEdgesAt(d,a["edge_points_mm"]);else if(a.ContainsKey("edge_references"))SelectEdges(d,a["edge_references"]);else throw new Exception("give edge_points_mm (a point on each edge, mm) or edge_references");IFeature f;
    // v3.16 variable radius: one edge, a radius at each of its two ends
-   if(op=="fillet"&&a.ContainsKey("end_radii_mm")){var rr=Items(a["end_radii_mm"]).Select(v=>Convert.ToDouble(v)/1000).ToArray();if(rr.Length!=2)throw new Exception("end_radii_mm is [radius at one end, radius at the other]");if(((ISelectionMgr)d.SelectionManager).GetSelectedObjectCount2(-1)!=1)throw new Exception("end_radii_mm works on exactly one edge");
-    f=d.FeatureManager.FeatureFillet3(Flag(a,"tangent_propagation")?1:0,rr.Max(),0,0,(int)swFeatureFilletType_e.swFeatureFilletType_VariableRadius,0,0,rr,null,null,null,null,null,null) as IFeature;}
+    if(op=="fillet"&&a.ContainsKey("end_radii_mm")){var rr=Items(a["end_radii_mm"]).Select(v=>Convert.ToDouble(v)/1000).ToArray();if(rr.Length!=2)throw new Exception("end_radii_mm is [radius at one end, radius at the other]");
+     var sm=(ISelectionMgr)d.SelectionManager;if(sm.GetSelectedObjectCount2(-1)!=1)throw new Exception("end_radii_mm works on exactly one edge");
+     // v3.32 mid_radius_mm: the radius in the middle of the edge (7 - 15 - 7): the edge with mark 1 plus a control point on it with mark 256
+     double[] mid=null;string how=null;
+     if(a.ContainsKey("mid_radius_mm")){mid=new[]{Num(a,"mid_radius_mm")/1000};var edge=(IEdge)sm.GetSelectedObject6(1,-1);var c=(ICurve)edge.GetCurve();var cp=edge.GetCurveParams3();
+      double m=(cp.UMinValue+cp.UMaxValue)/2;var q=(double[])c.Evaluate2(m,0);
+      foreach(var ty in new[]{"POINTREF","EXTSKETCHPOINT","EDGE"}){d.ClearSelection2(true);var sd=(SelectData)sm.CreateSelectData();sd.Mark=1;((IEntity)edge).Select4(false,sd);
+       if(d.Extension.SelectByID2("",ty,q[0],q[1],q[2],true,256,null,0)&&sm.GetSelectedObjectCount2(-1)==2){how=ty;break;}}
+      if(how==null)throw new Exception("Could not place a control point in the middle of the edge");}
+     f=d.FeatureManager.FeatureFillet3(Flag(a,"tangent_propagation")?1:0,Math.Max(rr.Max(),mid==null?0:mid[0]),0,0,(int)swFeatureFilletType_e.swFeatureFilletType_VariableRadius,0,0,rr,null,null,null,mid,null,null) as IFeature;
+     if(f!=null&&mid!=null){var v=(IVariableFilletFeatureData2)f.GetDefinition();if(v.GetControlPointsCount()!=1)throw new Exception("The middle radius was not applied (control points: "+v.GetControlPointsCount()+", selected as "+how+")");}}
    else if(op=="fillet")f=d.FeatureManager.FeatureFillet3(2|(Flag(a,"tangent_propagation")?1:0),Num(a,"radius_mm")/1000,0,0,0,0,0,null,null,null,null,null,null,null) as IFeature;
    else f=d.FeatureManager.InsertFeatureChamfer(Flag(a,"tangent_propagation")?1:0,1,Num(a,"distance_mm")/1000,Num(a,"angle_deg")*Math.PI/180,0,0,0,0);
    if(f==null)throw new Exception(op+" failed; selected edges or size may be incompatible");Rename(f,name);result=new{feature=f.Name,inspection=Checked(d)};return true;
@@ -314,7 +338,7 @@ partial class Worker {
   if(op=="delete_feature"){
    // Removes a feature plus its absorbed sketch (e.g. a failed attempt) so the tree stays clean instead of keeping suppressed leftovers.
    string n=Str(a,"name");var f=Feature(d,n);
-   var children=((object[])f.GetChildren()??new object[0]).OfType<IFeature>().Select(x=>x.Name).ToArray();
+   var children=((object[])f.GetChildren()??new object[0]).OfType<IFeature>().Where(x=>x.GetTypeName2()!="FlatPattern").Select(x=>x.Name).ToArray(); // v3.31: the sheet-metal Flat-Pattern depends on everything; it rebuilds without the deleted feature
    if(children.Length>0)throw new Exception("Feature has dependents ("+string.Join(", ",children)+"); delete those first");
    // v3.21 the absorbed sketches (profiles of a loft, the sketch of an extrude...) go with it unless keep_sketches: the response names them
    var absorbed=new List<string>();var sub=f.GetFirstSubFeature() as IFeature;
@@ -331,7 +355,13 @@ partial class Worker {
    var f=Feature(d,Str(a,"name"));bool state=Flag(a,"suppressed");if(!f.SetSuppression2(state?0:1,1,null))throw new Exception("Cannot change feature suppression");result=Checked(d);return true;
   }
   if(op=="checkpoint"||op=="export"){
-   Checked(d);string path=OutputPath(Str(a,"name"),op=="checkpoint"?new[]{Path.GetExtension(d.GetPathName()).ToLowerInvariant()}:d.GetType()==3?new[]{".pdf",".dxf",".dwg"}:new[]{".step",".stp",".stl",".x_t",".igs",".iges"});string source=d.GetPathName();SaveNew(d,path,true);if(d.GetPathName()!=source)throw new Exception("Unexpected active-document path change; inspect before continuing");result=new{path=path,bytes=new FileInfo(path).Length,source=source};return true;
+   Checked(d);string path=OutputPath(Str(a,"name"),op=="checkpoint"?new[]{Path.GetExtension(d.GetPathName()).ToLowerInvariant()}:d.GetType()==3?new[]{".pdf",".dxf",".dwg"}:new[]{".step",".stp",".stl",".x_t",".igs",".iges"});string source=d.GetPathName();object pdfQ=null,stlQ=null;
+   if(op=="export"&&a.ContainsKey("pdf")){if(d.GetType()!=3||!path.EndsWith(".pdf",StringComparison.OrdinalIgnoreCase))throw new Exception("pdf options go with a drawing exported to .pdf");
+    var po=(Dictionary<string,object>)a["pdf"];pdfQ=PdfWithQuality(d,path,!po.ContainsKey("high_quality")||Convert.ToBoolean(po["high_quality"]),po.ContainsKey("dpi")?Convert.ToInt32(po["dpi"]):0);}
+   // v3.29: every STL keeps the model coordinates by default (StlExport.cs); stl {} sets quality, units and format
+   else if(op=="export"&&path.EndsWith(".stl",StringComparison.OrdinalIgnoreCase))stlQ=StlWithOptions(d,path,a.ContainsKey("stl")?(Dictionary<string,object>)a["stl"]:null);
+   else{if(op=="export"&&a.ContainsKey("stl"))throw new Exception("stl options go with a .stl name");SaveNew(d,path,true);}
+   if(d.GetPathName()!=source)throw new Exception("Unexpected active-document path change; inspect before continuing");result=new{path=path,bytes=new FileInfo(path).Length,source=source,pdf_quality=pdfQ,stl=stlQ};return true;
   }
   if(op=="compare_volume"){
    if(d.GetType()==3)throw new Exception("Drawings have no solid volume");

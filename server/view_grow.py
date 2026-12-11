@@ -1,22 +1,18 @@
 """v3.6 analyze: grow each view region (found from its texts) to the drawing strokes connected to it, so views without
-dimensions are not cut. Works on a downscaled, dilated black/white copy of the page render; ignores the sheet frame."""
+dimensions are not cut. Works on a downscaled, dilated black/white copy of the page render; ignores the sheet frame.
+v3.29: grow() takes an open image so analyze_pages.py runs it in its own process; the dark mask is one Pillow lookup."""
 import json, sys
 from collections import deque
 from PIL import Image, ImageFilter
 
 
-def main(a):
-    img = Image.open(a['image']).convert('L')
+def grow(img, regions_px):
+    img = img.convert('L')
     W0, H0 = img.size
     f = 700.0 / W0
     small = img.resize((700, max(1, round(H0 * f))), Image.Resampling.BILINEAR).filter(ImageFilter.MinFilter(3))
     W, H = small.size
-    px = small.load()
-    dark = bytearray(W * H)
-    for y in range(H):
-        for x in range(W):
-            if px[x, y] < 170:
-                dark[y * W + x] = 1
+    dark = bytearray(small.point(lambda v: 1 if v < 170 else 0).tobytes())
     seen = bytearray(W * H)
     comps = []
     for start in range(W * H):
@@ -36,7 +32,7 @@ def main(a):
         if edge and ((x1 - x0) > 0.6 * W or (y1 - y0) > 0.6 * H):
             continue
         comps.append((x0, y0, x1, y1))
-    regs = [[r[0] * f, r[1] * f, r[2] * f, r[3] * f] for r in a['regions_px']]
+    regs = [[r[0] * f, r[1] * f, r[2] * f, r[3] * f] for r in regions_px]
     grown = [list(r) for r in regs]
 
     def overlap(c, r):
@@ -63,8 +59,13 @@ def main(a):
     return dict(regions_px=out, components=len(comps))
 
 
-try:
-    print(json.dumps(main(json.loads(sys.argv[1]))))
-except Exception as e:
-    print(str(e), file=sys.stderr)
-    sys.exit(1)
+def main(a):
+    return grow(Image.open(a['image']), a['regions_px'])
+
+
+if __name__ == '__main__':
+    try:
+        print(json.dumps(main(json.loads(sys.argv[1]))))
+    except Exception as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(1)

@@ -66,22 +66,30 @@ partial class Worker {
   var plane=PlaneByIndex(d,a.ContainsKey("plane_index")?Convert.ToInt32(a["plane_index"]):0);
   d.ClearSelection2(true);if(!plane.Select2(false,0))throw new Exception("Cannot select the plane");
   d.SketchManager.InsertSketch(true);
-  string name=null;double rx=0,ry=0,rw=0,rh=0;
+  string name=null;double rx=0,ry=0,rw=0,rh=0;int consRemoved=0;string consNote=null;
   try{
    var sk=d.SketchManager.ActiveSketch;if(sk==null)throw new Exception("Could not open a sketch on "+plane.Name);
    var pic=d.SketchManager.InsertSketchPicture(used);if(pic==null)throw new Exception("SolidWorks did not insert the picture "+used);
    pic.SetSize(W*mmPx/1000,H*mmPx/1000,false);pic.SetOrigin(oxMm/1000,oyMm/1000);
    if(a.ContainsKey("transparency")){try{double tr=Num(a,"transparency");pic.SetTransparency(2,tr,0,tr);}catch{}}
-   pic.GetOrigin(ref rx,ref ry);pic.GetSize(ref rw,ref rh);
+   // v3.28 (cohete C1 title block): InsertSketchPicture also leaves a dash-dot construction line (the picture scale tool) that
+   // shows and prints; this sketch is new and empty, so every construction segment in it came from the insert
+   var cons=((object[])sk.GetSketchSegments()??new object[0]).Cast<ISketchSegment>().Where(s=>s.ConstructionGeometry).ToList();
+   if(cons.Count>0){d.ClearSelection2(true);foreach(var s in cons)s.Select4(true,null);
+    if(d.Extension.DeleteSelection2(0))consRemoved=cons.Count;else consNote="The construction line left by the insert could not be deleted: delete it by hand";d.ClearSelection2(true);}
+   // read size and position back with a fresh handle (the one InsertSketchPicture returns is not reliable after more edits)
+   var fresh=sk.GetSketchPictures() as object[];var back=fresh!=null&&fresh.Length==1?(ISketchPicture)fresh[0]:pic;
+   back.GetOrigin(ref rx,ref ry);back.GetSize(ref rw,ref rh);
    name=((IFeature)sk).Name;
   }finally{if(d.SketchManager.ActiveSketch!=null)d.SketchManager.InsertSketch(true);d.ClearSelection2(true);}
   if(Math.Abs(rw*1000-W*mmPx)>0.01*W*mmPx||Math.Abs(rx*1000-oxMm)>Math.Max(0.01,0.001*W*mmPx))throw new Exception("The picture did not keep its size or position (size "+Math.Round(rw*1000,3)+" mm, wanted "+Math.Round(W*mmPx,3)+")");
   var r=new Dictionary<string,object>{
    {"sketch",name},{"plane",plane.Name},{"picture_file",used},{"image_px",new[]{W0,H0}},{"picture_px",new[]{W,H}},
    {"mm_per_px",Math.Round(mmPx,6)},{"size_mm",new[]{Math.Round(rw*1000,3),Math.Round(rh*1000,3)}},
-   {"origin_mm",new[]{Math.Round(rx*1000,3),Math.Round(ry*1000,3)}},
+   {"origin_mm",new[]{Math.Round(rx*1000,3),Math.Round(ry*1000,3)}},{"construction_lines_removed",consRemoved},
    {"corners_mm",new{top_left=toMm(new[]{crop[0],crop[1]}),bottom_right=toMm(new[]{crop[2],crop[3]})}},
    {"note","Sketch mm of an original pixel: read them with px_to_mm next time, or use corners_mm; the picture is not geometry (lofts and trims ignore it)."}};
+  if(consNote!=null)r["warning"]=consNote;
   if(a.ContainsKey("px_to_mm"))r["px_to_mm"]=Items(a["px_to_mm"]).Select(o=>{var p=Items(o).Select(Convert.ToDouble).ToArray();return new{px=p,mm=toMm(p)};}).ToArray();
   if(a.ContainsKey("trace_columns"))r["outline"]=SpTrace(used,Convert.ToInt32(a["trace_columns"]),a.ContainsKey("threshold")?Convert.ToInt32(a["threshold"]):-1,W,H,mmPx,oxMm,oyMm);
   return r;

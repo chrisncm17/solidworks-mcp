@@ -94,10 +94,12 @@ async function run(command,args,signal) {
 export function materialsFrom(lines){return lines.flatMap(l=>{const m=l.text.match(/\bMATERIAL\s*:?\s*(.+)$/i);if(!m)return[];const raw=m[1].split(/\s+[A-ZÁÉÍÓÚÑ.]{3,}\s*:/i)[0].trim();return raw?[{raw,bbox_mm:l.bbox_mm,ir_material:{name:raw.replace(/\s+/g,' ')},note:'material del cajetín: úsalo en el IR (material.name) tal cual o con el nombre de la biblioteca de SolidWorks'}]:[];});}
 
 export async function drawingRead(args,{signal}={}) {
-  const {path:input,action,page=1,width_px=1600,grid=false}=args;
-  if(typeof input!=='string'||!path.isAbsolute(input)||(process.platform==='win32'&&!/^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/.test(input))) throw new Error('path debe ser absoluto (unidad o recurso UNC completo en Windows)');
+  const {path:given,action,page=1,width_px=1600,grid=false}=args;
+  if(typeof given!=='string'||!path.isAbsolute(given)||(process.platform==='win32'&&!/^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/.test(given))) throw new Error('path debe ser absoluto (unidad o recurso UNC completo en Windows)');
+  // v3.29: one spelling of the path; the WinRT PDF render refuses forward slashes (C:/x/plano.pdf)
+  const input=path.resolve(given);
   // v3.6 analyze: the whole drawing (or photo) in one call -> drawing_analyze.mjs
-  if(action==='analyze'){if(typeof input!=='string'||!path.isAbsolute(input)) throw new Error('path debe ser absoluto');if(!await stat(input).then(s=>s.isFile(),()=>false)) throw new Error('El archivo no existe, no es accesible o no es un archivo regular');return (await import('./drawing_analyze.mjs')).analyzeDrawing(args,{signal});}
+  if(action==='analyze'){if(!await stat(input).then(s=>s.isFile(),()=>false)) throw new Error('El archivo no existe, no es accesible o no es un archivo regular');return (await import('./drawing_analyze.mjs')).analyzeDrawing({...args,path:input},{signal});}
   if(!['info','text','render'].includes(action)) throw new Error('action debe ser info, text, render o analyze');
   if(!Number.isInteger(page)||page<1||!Number.isInteger(width_px)||width_px<1||width_px>3000) throw new Error('page >= 1; width_px entero entre 1 y 3000');
   if(typeof grid!=='boolean') throw new Error('grid debe ser booleano');
@@ -123,11 +125,16 @@ export async function drawingRead(args,{signal}={}) {
   if(!pdf && action==='text') throw new Error('text solo admite PDF; usa render y lectura visual');
   const python=await drawingPython();
   const invoke=async request=>JSON.parse(await run(python,['-E','-P','-B',path.join(root,'drawing_read.py'),JSON.stringify(request)],signal));
-  const info=await invoke({path:input,action:'info',page,pdf});
+  // v3.29 speed: text and render no longer start a Python just for info first (each start loads pypdf and Pillow, ~0.6 s);
+  // their own run checks the page range
   if(action==='info') {
+    const info=await invoke({path:input,action:'info',page,pdf});
+    // v3.29 speed: ONE pdftotext run for every page (it ends each page with a form feed) instead of one run per page
+    let all=null;
+    if(pdf&&info.pages.length>1) try{const parts=(await run(pdftotext(),['-enc','UTF-8','-layout',input,'-'],signal)).split('\f');if(parts.length>=info.pages.length)all=parts;}catch(e){if(signal?.aborted)throw e;}
     if(pdf) for(const p of info.pages) {
       // pdftotext is optional (Codex review): without it the words are counted with the Python reader
-      try{const text=await run(pdftotext(),['-enc','UTF-8','-f',String(p.page),'-l',String(p.page),'-layout',input,'-'],signal);p.word_count=text.trim().split(/\s+/).filter(Boolean).length;}
+      try{const text=all?all[p.page-1]:await run(pdftotext(),['-enc','UTF-8','-f',String(p.page),'-l',String(p.page),'-layout',input,'-'],signal);p.word_count=text.trim().split(/\s+/).filter(Boolean).length;}
       catch(e){if(signal?.aborted)throw e;try{p.word_count=(await invoke({path:input,action:'text',page:p.page,pdf:true})).words?.length??0;}catch{p.word_count=0;}p.word_count_source='python';}
       p.has_vector_text=p.word_count>0;
       p.kind=p.has_images?(p.has_vector_text?'mixed':'raster'):'vector';

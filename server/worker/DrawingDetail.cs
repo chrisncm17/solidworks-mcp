@@ -19,6 +19,18 @@ partial class Worker {
   return view;
  }
  static double[] ModelToSheet(IView view,double[] m){var mu=(IMathUtility)sw.GetMathUtility();return (double[])((MathPoint)((MathPoint)mu.CreatePoint(m)).MultiplyTransform(view.ModelToViewTransform)).ArrayData;}
+ // the two ends of a flat view's bend line on the sheet (m): its sketch may live in the part (sketch -> model -> sheet) or in the view;
+ // the reading that falls inside the view is the right one (v3.43: shared by bend_lines and bend_tags)
+ static double[][] BendLineOnSheet(IView view,ISketchSegment s){var mu=(IMathUtility)sw.GetMathUtility();var o=(double[])view.GetOutline();
+  Func<double[],bool> inView=p=>p[0]>o[0]-0.002&&p[0]<o[2]+0.002&&p[1]>o[1]-0.002&&p[1]<o[3]+0.002;
+  var ln=(ISketchLine)s;var sk=s.GetSketch() as ISketch;MathTransform t=null;try{t=sk==null?null:(MathTransform)sk.ModelToSketchTransform.Inverse();}catch{}
+  var pts=new[]{(ISketchPoint)ln.GetStartPoint2(),(ISketchPoint)ln.GetEndPoint2()}.Select(p=>{var q=new[]{p.X,p.Y,p.Z};return t==null?q:(double[])((MathPoint)((MathPoint)mu.CreatePoint(q)).MultiplyTransform(t)).ArrayData;}).ToArray();
+  var viaModel=pts.Select(q=>ModelToSheet(view,q)).ToArray();if(viaModel.All(inView))return viaModel;
+  var direct=pts.Select(q=>new[]{q[0],q[1]}).ToArray();if(direct.All(inView))return direct;
+  return viaModel;}
+ // distance from point p to segment e (2D, first two coordinates)
+ static double SegDist(double[] p,double[][] e){double ax=e[0][0],ay=e[0][1],bx=e[1][0]-ax,by=e[1][1]-ay,l2=bx*bx+by*by;
+  double t=l2<1e-18?0:Math.Max(0,Math.Min(1,((p[0]-ax)*bx+(p[1]-ay)*by)/l2));double dx=p[0]-ax-t*bx,dy=p[1]-ay-t*by;return Math.Sqrt(dx*dx+dy*dy);}
  static string NextViewLabel(IDrawingDoc dr){
   var used=new HashSet<string>(SheetViews(dr).Select(v=>v.Name));
   for(char ch='A';ch<='Z';ch++)if(!used.Any(n=>n.EndsWith(" "+ch)||n.EndsWith("-"+ch)||n==ch.ToString()))return ch.ToString();
@@ -70,6 +82,33 @@ partial class Worker {
   return new{sheet=sheet,parent=view.Name,label=label,scale=s1+":"+s2,circle_on_sheet_mm=new[]{Math.Round(cx*1000,2),Math.Round(cy*1000,2),Math.Round(r*1000,2)},
    detail=ViewInfo(dv),placement=placed,new_views=SheetViews(dr).Where(v=>!before.Contains(v.Name)).Select(v=>v.Name).ToArray(),
    note="Detail view; unsaved until sw_save. Check it with sw_preview or the PDF export."};
+ }
+
+ // v3.46 auxiliary: a view projected square to a straight edge of the parent (Vista auxiliar). Exercise sheets draw the face of an
+ // inclined flange this way ("VIEW A" of the tabbed bracket, seen along the arrow A); the edge index comes from drawing_dimension probe.
+ static object AuxiliaryView(Dictionary<string,object> a,IModelDoc2 d,IDrawingDoc dr){
+  var view=FindSheetView(dr,a);string sheet=Str(a,"sheet");var edges=VisibleEdges(view);
+  if(!a.ContainsKey("edge"))throw new Exception("auxiliary requires edge: a straight edge index from sw_drawing_dimension probe");
+  int i=Convert.ToInt32(a["edge"]);if(i<0||i>=edges.Count)throw new Exception("edge "+i+" out of range 0.."+(edges.Count-1)+"; call probe again");
+  var e=edges[i];if(e.Kind!="line"||e.A==null||e.B==null)throw new Exception("edge "+i+" is a "+e.Kind+"; an auxiliary view needs a straight edge");
+  string label=a.ContainsKey("label")?Str(a,"label"):NextViewLabel(dr);
+  var before=new HashSet<string>(SheetViews(dr).Select(v=>v.Name));
+  if(!dr.ActivateView(view.Name))throw new Exception("Cannot activate view "+view.Name);
+  d.ClearSelection2(true);if(!view.SelectEntity(e.Edge,false))throw new Exception("Cannot select edge "+i+" in "+view.Name);
+  // default place: beside the edge, on its side away from the middle of the parent view
+  var o=(double[])view.GetOutline();var pa=ModelToSheet(view,e.A);var pb=ModelToSheet(view,e.B);
+  double mx=(pa[0]+pb[0])/2,my=(pa[1]+pb[1])/2,ux=pb[0]-pa[0],uy=pb[1]-pa[1],n=Math.Sqrt(ux*ux+uy*uy),nx=-uy/n,ny=ux/n;
+  if((mx-(o[0]+o[2])/2)*nx+(my-(o[1]+o[3])/2)*ny<0){nx=-nx;ny=-ny;}
+  var want=new[]{mx+nx*0.06,my+ny*0.06};bool given=a.ContainsKey("position_mm");
+  var pos=given?Items(a["position_mm"]).Select(v=>Convert.ToDouble(v)/1000).ToArray():want;
+  IView av=null;try{av=dr.CreateAuxiliaryViewAt2(pos[0],pos[1],0,true,label,true,Flag(a,"flip")) as IView;}catch{}
+  d.ClearSelection2(true);
+  if(av==null)throw new Exception("SolidWorks did not create the auxiliary view from edge "+i+" of "+view.Name);
+  d.EditRebuild3();
+  string placed=given?"as requested":PlaceViewFree(d,dr,av,want);
+  return new{sheet=sheet,parent=view.Name,label=label,edge=i,edge_sheet_mm=new[]{pa,pb}.Select(p=>new[]{Math.Round(p[0]*1000,1),Math.Round(p[1]*1000,1)}).ToArray(),
+   auxiliary=ViewInfo(av),placement=placed,new_views=SheetViews(dr).Where(v=>!before.Contains(v.Name)).Select(v=>v.Name).ToArray(),
+   note="Auxiliary view, not aligned to its parent; unsaved until sw_save. flip looks from the other side."};
  }
 
  class ViewEdge{public IEdge Edge;public IComponent2 Comp;public string Kind;public double[] A,B,C,N;public double Radius,Length;public bool Full;}
@@ -130,11 +169,30 @@ partial class Worker {
    result=new{sheet=Str(a,"sheet"),view=view.Name,dimensions=made.ToArray(),skipped=skipped.ToArray(),note="Driven dimensions; unsaved until sw_save. Check the layout with sw_preview."};return true;
   }
   if(action=="guided"){result=AddGuidedDim(d,dr,view,edges,a);return true;}
+  if(action=="bend_lines"){result=AddBendLineDim(d,dr,view,edges,a);return true;}
+  // v3.52 leader_note: a note with a leader to one or two edges of the view («Tangent Faces» / «Caras tangentes» of the exercise sheets)
+  if(action=="leader_note"){result=AddLeaderNote(d,dr,view,edges,a);return true;}
   // action add
   var idx=Items(a["edges"]).Select(Convert.ToInt32).ToArray();
   string type=a.ContainsKey("type")?Str(a,"type"):"smart";
   var res=AddViewDim(d,dr,view,edges,idx,type,a.ContainsKey("position_mm")?Items(a["position_mm"]).Select(v=>Convert.ToDouble(v)/1000).ToArray():null,a.ContainsKey("arc_end")?Items(a["arc_end"]).Select(Convert.ToString).ToArray():null,a.ContainsKey("ends")?Items(a["ends"]).Select(Convert.ToString).ToArray():null);
   result=res;return true;
+ }
+ static object AddLeaderNote(IModelDoc2 d,IDrawingDoc dr,IView view,List<ViewEdge> edges,Dictionary<string,object> a){
+  string text=a.ContainsKey("text")?Str(a,"text"):"";if(string.IsNullOrWhiteSpace(text))throw new Exception("leader_note needs text");
+  var idx=Items(a["edges"]).Select(Convert.ToInt32).ToArray();if(idx.Length<1||idx.Length>2)throw new Exception("leader_note: edges = one or two indexes from action probe");
+  foreach(int i in idx)if(i<0||i>=edges.Count)throw new Exception("Edge index "+i+" out of range 0.."+(edges.Count-1)+"; call action probe again");
+  if(!a.ContainsKey("position_mm"))throw new Exception("leader_note needs position_mm (the note text on the sheet)");
+  var pos=Items(a["position_mm"]).Select(v=>Convert.ToDouble(v)/1000).ToArray();
+  if(!dr.ActivateView(view.Name))throw new Exception("Cannot activate view "+view.Name);
+  d.ClearSelection2(true);
+  for(int k=0;k<idx.Length;k++)if(!view.SelectEntity(edges[idx[k]].Edge,k>0))throw new Exception("Cannot select edge "+idx[k]+" in "+view.Name);
+  var n=d.InsertNote(text) as INote;d.ClearSelection2(true);
+  if(n==null)throw new Exception("SolidWorks did not create the note");
+  var an=(IAnnotation)n.GetAnnotation();an.SetPosition2(pos[0],pos[1],0);
+  if(a.ContainsKey("height_mm")){var tf=(ITextFormat)an.GetTextFormat(0);if(tf!=null){tf.CharHeight=Num(a,"height_mm")/1000;an.SetTextFormat(0,false,tf);}}
+  d.EditRebuild3();int leaders=0;try{leaders=an.GetLeaderCount();}catch{}
+  return new{view=view.Name,text=n.GetText(),leaders=leaders,position_mm=new[]{Math.Round(pos[0]*1000,2),Math.Round(pos[1]*1000,2)},note="Unsaved until sw_save."};
  }
  static object AddViewDim(IModelDoc2 d,IDrawingDoc dr,IView view,List<ViewEdge> edges,int[] idx,string type,double[] given,string[] arcEnd=null,string[] ends=null){
   if(idx.Length<1||idx.Length>2)throw new Exception("edges: one or two indexes from action probe");
@@ -183,6 +241,77 @@ partial class Worker {
   d.EditRebuild3();sv=dim.SystemValue;
   return new{view=view.Name,type=type,edges=idx,value=ang?Math.Round(sv*180/Math.PI,4):Math.Round(sv*1000,4),unit=ang?"deg":"mm",name=dim.FullName,
    text_on_sheet_mm=new[]{Math.Round(pos[0]*1000,1),Math.Round(pos[1]*1000,1)},note="Driven (reference) dimension of the drawing; unsaved until sw_save. Check placement with sw_preview."};
+ }
+ // v3.39 bend_lines: on a flat-pattern view, the size the exercise sheets give between two bend lines, or between a bend line and a
+ // straight edge parallel to it (57.6 of the oval bracket, 40.21 and 28.6 of the L bracket). The pair whose distance reads expect is
+ // dimensioned; the sheet must read expect within tolerance or the dimension is deleted: no value is ever written by hand.
+ static object AddBendLineDim(IModelDoc2 d,IDrawingDoc dr,IView view,List<ViewEdge> edges,Dictionary<string,object> a){
+  double expect=Convert.ToDouble(a["expect"]),tol=a.ContainsKey("tolerance")?Convert.ToDouble(a["tolerance"]):0.02;
+  var bends=((object[])view.GetBendLines()??new object[0]).OfType<ISketchSegment>().Where(s=>(s as ISketchLine)!=null).ToList();
+  if(bends.Count==0)throw new Exception("View "+view.Name+" shows no bend lines (needs a flat-pattern view with bends)");
+  var mu=(IMathUtility)sw.GetMathUtility();var o=(double[])view.GetOutline();double sc=view.ScaleDecimal;
+  Func<double[],bool> inView=p=>p[0]>o[0]-0.002&&p[0]<o[2]+0.002&&p[1]>o[1]-0.002&&p[1]<o[3]+0.002;
+  // the bend line ends on the sheet: its sketch may live in the part (sketch -> model -> sheet) or in the view; the reading that
+  // falls inside the view is the right one
+  Func<ISketchSegment,double[][]> ends=s=>BendLineOnSheet(view,s);
+  var lines=new List<Tuple<object,double[][],bool>>();
+  foreach(var s in bends)lines.Add(Tuple.Create((object)s,ends(s),true));
+  foreach(var e in edges)if(e.Kind=="line"&&e.A!=null&&e.B!=null)lines.Add(Tuple.Create((object)e.Edge,new[]{ModelToSheet(view,e.A),ModelToSheet(view,e.B)},false));
+  Func<double[][],double[]> unit=p=>{double dx=p[1][0]-p[0][0],dy=p[1][1]-p[0][1],n=Math.Sqrt(dx*dx+dy*dy);return n<1e-9?null:new[]{dx/n,dy/n};};
+  Tuple<object,double[][],bool> pa=null,pb=null;double got=0;
+  // v3.42: a symmetric flat has the same size twice (12.51 left and right of the C03 bracket): with position_mm the pair whose
+  // middle is nearest to it is taken, so the second one can be dimensioned too (before, the first pair found always won)
+  double[] hint=a.ContainsKey("position_mm")?Items(a["position_mm"]).Select(x=>Convert.ToDouble(x)/1000).ToArray():null;
+  Func<Tuple<object,double[][],bool>,Tuple<object,double[][],bool>,double> far=(A,B)=>{if(hint==null)return 0;
+   double mx0=(A.Item2[0][0]+A.Item2[1][0]+B.Item2[0][0]+B.Item2[1][0])/4,my0=(A.Item2[0][1]+A.Item2[1][1]+B.Item2[0][1]+B.Item2[1][1])/4;return Math.Sqrt((mx0-hint[0])*(mx0-hint[0])+(my0-hint[1])*(my0-hint[1]));};
+  // two bend lines first, then a bend line and an edge
+  foreach(int round in new[]{0,1}){double best=double.MaxValue;
+   for(int i=0;i<lines.Count;i++)for(int j=i+1;j<lines.Count;j++){
+    var A=lines[i];var B=lines[j];if(!A.Item3)continue;if(round==0&&!B.Item3)continue;if(round==1&&B.Item3)continue;
+    var u=unit(A.Item2);var v=unit(B.Item2);if(u==null||v==null||Math.Abs(u[0]*v[1]-u[1]*v[0])>0.005)continue;
+    double mx=(B.Item2[0][0]+B.Item2[1][0])/2-A.Item2[0][0],my=(B.Item2[0][1]+B.Item2[1][1])/2-A.Item2[0][1];
+    double dist=Math.Abs(mx*u[1]-my*u[0])/sc*1000;
+    if(Math.Abs(dist-expect)<=tol){double f=far(A,B);if(f<best){best=f;pa=A;pb=B;got=dist;}}}
+   if(pa!=null)break;}
+  // probe: only what the view shows (bend line ends on the sheet, mm, and the distances between parallel ones), nothing is selected
+  if(a.ContainsKey("probe")&&Convert.ToBoolean(a["probe"])){
+   var bl=lines.Where(x=>x.Item3).ToList();var gaps=new List<object>();
+   for(int i=0;i<bl.Count;i++)for(int j=i+1;j<bl.Count;j++){var u=unit(bl[i].Item2);var v=unit(bl[j].Item2);if(u==null||v==null||Math.Abs(u[0]*v[1]-u[1]*v[0])>0.005)continue;
+    double mx=(bl[j].Item2[0][0]+bl[j].Item2[1][0])/2-bl[i].Item2[0][0],my=(bl[j].Item2[0][1]+bl[j].Item2[1][1])/2-bl[i].Item2[0][1];gaps.Add(new{a=i,b=j,mm=Math.Round(Math.Abs(mx*u[1]-my*u[0])/sc*1000,3)});}
+   return new{view=view.Name,scale=sc,outline_mm=o.Select(x=>Math.Round(x*1000,1)).ToArray(),bend_lines=bl.Select(x=>x.Item2.Select(p=>p.Select(c=>Math.Round(c*1000,2)).ToArray()).ToArray()).ToArray(),gaps=gaps,found=pa!=null?Math.Round(got,3):(double?)null};}
+  if(pa==null)throw new Exception("No two bend lines (or a bend line and a parallel edge) of "+view.Name+" are "+expect+" mm apart; bend lines: "+bends.Count);
+  var ua=unit(pa.Item2);bool flat=Math.Abs(ua[1])<0.01,upright=Math.Abs(ua[0])<0.01;
+  double cx=(pa.Item2[0][0]+pa.Item2[1][0]+pb.Item2[0][0]+pb.Item2[1][0])/4,cy=(pa.Item2[0][1]+pa.Item2[1][1]+pb.Item2[0][1]+pb.Item2[1][1])/4;
+  double[] pos=a.ContainsKey("position_mm")?Items(a["position_mm"]).Select(x=>Convert.ToDouble(x)/1000).ToArray():flat?new[]{o[2]+0.010,cy}:upright?new[]{cx,o[3]+0.010}:new[]{cx+0.010,cy+0.010};
+  if(!dr.ActivateView(view.Name))throw new Exception("Cannot activate view "+view.Name);
+  d.ClearSelection2(true);
+  // a bend line is a sketch segment, not an entity: IView.SelectEntity is only for edges (a sketch segment there can take
+  // SolidWorks down); the bend line goes by Select4, else by where it is on the sheet
+  // way 0: where it is on the sheet (as a click: EXTSKETCHSEGMENT); way 1: Select4 of the segment
+  string selNote="";
+  Func<int,bool> pickBoth=way=>{d.ClearSelection2(true);
+   foreach(var pick in new[]{pa,pb}){bool app=pick==pb,ok=false;
+    if(!pick.Item3)try{ok=view.SelectEntity(pick.Item1,app);}catch{}
+    else if(way==0){double sx=(pick.Item2[0][0]+pick.Item2[1][0])/2,sy=(pick.Item2[0][1]+pick.Item2[1][1])/2;
+     foreach(var ty in new[]{"EXTSKETCHSEGMENT","SKETCHSEGMENT"}){if(ok)break;try{ok=d.Extension.SelectByID2("",ty,sx,sy,0,app,0,null,0);}catch{}}}
+    else try{var sd=(SelectData)d.ISelectionManager.CreateSelectData();sd.View=(View)view;ok=((ISketchSegment)pick.Item1).Select4(app,sd);}catch{}
+    if(!ok){selNote=(pick==pa?"first":"second")+" line not taken";return false;}}
+   int n=d.ISelectionManager.GetSelectedObjectCount2(-1);selNote=n+" selected";return n==2;};
+  object ddo=null;bool prompt=sw.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate);var tried=new List<string>();
+  try{sw.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate,false);
+   foreach(int way in new[]{0,1}){if(ddo!=null)break;
+    foreach(int kind in new[]{0,1}){if(ddo!=null)break;
+     if(!pickBoth(way)){tried.Add((way==0?"by position":"Select4 in the view")+": "+selNote);break;}
+     ddo=kind==1?d.AddDimension2(pos[0],pos[1],0):flat?d.AddVerticalDimension2(pos[0],pos[1],0):upright?d.AddHorizontalDimension2(pos[0],pos[1],0):d.AddDimension2(pos[0],pos[1],0);
+     if(ddo==null)tried.Add((way==0?"by position":"Select4")+(kind==1?" smart":" axis")+": no dimension");}}}
+  finally{sw.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate,prompt);d.ClearSelection2(true);}
+  if(ddo==null)throw new Exception("SolidWorks did not dimension the bend lines of "+view.Name+" ("+string.Join("; ",tried)+")");
+  var dd=ddo as IDisplayDimension;if(dd==null)throw new Exception("SolidWorks did not dimension the bend lines of "+view.Name);
+  var dim=(IDimension)dd.GetDimension2(0);d.EditRebuild3();double val=dim.SystemValue*1000;
+  if(Math.Abs(val-expect)>tol){var an=(IAnnotation)dd.GetAnnotation();if(an.Select3(false,null))d.Extension.DeleteSelection2(0);d.ClearSelection2(true);
+   throw new Exception("The dimension read "+Math.Round(val,3)+" mm instead of "+expect+"; it was deleted");}
+  return new{view=view.Name,type=flat?"vertical":upright?"horizontal":"aligned",between=pb.Item3?"two bend lines":"a bend line and an edge",value=Math.Round(val,4),unit="mm",name=dim.FullName,
+   text_on_sheet_mm=new[]{Math.Round(pos[0]*1000,1),Math.Round(pos[1]*1000,1)},note="Driven dimension of the drawing; unsaved until sw_save."};
  }
  // v3.17 what no edge can carry (the corner a round took away, an angle measured from a line of the sketch) goes on a construction line of the view that starts at the end of a real edge:
  // from there along the edge towards its other end, turned by turn_deg counter-clockwise on the sheet. The sheet reads the value it should or the line and the dimension go: no value is ever written by hand

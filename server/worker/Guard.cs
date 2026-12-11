@@ -48,7 +48,7 @@ partial class Worker {
  // keep_broken: health before the breaking edit; sw_save refuses while the document still has those regressions
  static readonly Dictionary<string,Dictionary<string,object>> keptBaseline=new Dictionary<string,Dictionary<string,object>>(StringComparer.OrdinalIgnoreCase);
  static readonly HashSet<string> refsEdited=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
- static readonly HashSet<string> Unguarded=new HashSet<string>{"iso_check","section_area","part_stages","save","checkpoint","export","preview","pack_and_go","close_document","interference","inspect","topology","geometry","sketch","relations","compare_volume","part_diff","mass_check","assembly_export","assembly_doctor","feature_info","find_faces","equations","status","environment","verify_rebuild","drawing_dim_geometry","drawing_dim_shapes","drawing_part_hollows","drawing_part_sizes"};
+ static readonly HashSet<string> Unguarded=new HashSet<string>{"iso_check","section_area","part_stages","rollback","save","checkpoint","export","preview","pack_and_go","close_document","interference","inspect","topology","geometry","sketch","relations","compare_volume","part_diff","mass_check","assembly_export","assembly_doctor","feature_info","find_faces","equations","status","environment","verify_rebuild","drawing_dim_geometry","drawing_dim_shapes","drawing_part_hollows","drawing_part_sizes"};
  static bool ReadOnlyAction(string op,Dictionary<string,object>a){
   // v3.17 moving dimension texts touches nothing of the model: each try of a text must not cost a health check and a rollback copy of the drawing
   if(op=="drawing_dim_apply"&&!a.ContainsKey("deletes")&&!a.ContainsKey("texts")&&!a.ContainsKey("view_moves"))return true;
@@ -97,6 +97,12 @@ partial class Worker {
   try{res=ExecuteOnDoc(op,a,doc);}catch(Exception ex){err=ex;}
   var cur=owned.ContainsKey(id)?owned[id]:doc;
   List<string> broke=new List<string>();
+  // v3.27 (cohete C1) an operation that failed BEFORE changing anything, or that read back that it put everything as it was
+  // (NotModifiedException: set_material with a wrong database), does not block the document nor reopen it. The health is still
+  // compared (no rebuild: nothing was edited); any regression falls through to the usual restore / block below.
+  if(err is NotModifiedException){List<string> nm;try{nm=HealthRegressions(before,Health(cur,lightReq));}catch(Exception hx){nm=new List<string>{"no se pudo verificar el resultado: "+hx.Message};}
+   if(nm.Count==0){if(point!=null)try{File.Delete(point);}catch{}lastGuard=new{mode=mode,checked_health=true,not_modified=true,save_blocked=false,automatic_rollback=false,note="Nothing was changed: the document can still be edited and saved."};throw err;}
+   broke=nm;}
   if(light&&err!=null){recoveryPending.Add(path);lastGuard=new{mode=mode,automatic_rollback=false,save_blocked=true,note="IR build: nothing undone (the part is rebuilt from its IR); this copy cannot be saved"};throw err;}
   if(err==null){
    if(!light)RebuildForCheck(cur);try{broke=HealthRegressions(before,Health(cur,lightReq));}catch(Exception hx){broke=new List<string>{"no se pudo verificar el resultado: "+hx.Message};}
@@ -137,8 +143,11 @@ partial class Worker {
    if(sw.GetOpenDocumentByName(path)!=null)throw new Exception("SolidWorks keeps it loaded (an open assembly or drawing references it)");
    if(mode=="copy"){
     string dir=Path.Combine(Root,"rollback");diskBackup=Path.Combine(dir,DateTime.Now.ToString("yyyyMMdd_HHmmss_fff")+"__disk__"+Path.GetFileName(path));
-    File.Copy(path,diskBackup,false);File.Copy(point,path,true);
-    if(!DiskRestore().ContainsKey(path))DiskRestore()[path]=new[]{diskBackup,Sha1(path)}; // keep the OLDEST: the version really saved by the user
+    string prevSha=Sha1(path);File.Copy(path,diskBackup,false);File.Copy(point,path,true);
+    // keep the OLDEST backup (the version really saved by the user) but remember what we wrote NOW. v3.39: a second restore in a row
+    // left the first hash, so closing without saving found "someone saved since" and kept the edited file instead of the saved one.
+    string[] pend;if(DiskRestore().TryGetValue(path,out pend)&&pend.Length>1&&pend[1]==prevSha)DiskRestore()[path]=new[]{pend[0],Sha1(path)};
+    else DiskRestore()[path]=new[]{diskBackup,Sha1(path)};
     SaveDiskRestore();try{File.Delete(point);}catch{}
    }
    int e=0,w=0;var reopened=(IModelDoc2)sw.OpenDoc6(path,type,1,"",ref e,ref w);

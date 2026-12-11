@@ -144,7 +144,16 @@ export function resolveIR(ir) {
           C(`sqrt(((${exprOf(e.from[0])})-(${exprOf(e.center[0])}))^2+((${exprOf(e.from[1])})-(${exprOf(e.center[1])}))^2)`, Math.hypot(a[0] - c[0], a[1] - c[1]), w + '.radius'); }
         else if (kind === 'slot') { const a = pt(e.from, w + '.from'), b = pt(e.to, w + '.to'), wd = E(e.width, w + '.width'); out.push({ kind: 'slot', start_center_mm: a, end_center_mm: b, width_mm: wd });
           C(exprOf(e.width), wd, w + '.width'); C(`(${exprOf(e.width)})/2`, wd / 2, w + '.end_radius'); }
-        else errors.push(`${w}: entidad ${kind} no soportada (line, rect, poly, circle, arc, slot)`);
+        // v3.27 spline through points [[x, y], ...] (expressions allowed; each point is dimensioned like a poly vertex). closed returns
+        // to the first point. Tangent handles are not driven: SolidWorks counts a spline as fully defined once its points are.
+        else if (kind === 'spline') { const raw = e.points ?? [], closed = e.closed === true;
+          if (e.closed !== undefined && typeof e.closed !== 'boolean') errors.push(`${w}: spline.closed true|false`);
+          for (const t of ['start_tangent_deg', 'end_tangent_deg', 'tangents']) if (e[t] !== undefined) errors.push(`${w}: spline.${t} todavía no: las tangentes de la spline agregan grados de libertad que el croquis tendría que acotar y no se han probado en SolidWorks; usa más puntos para dar la forma`);
+          if (!Array.isArray(raw) || raw.length < (closed ? 3 : 2) || raw.length > 500) { errors.push(`${w}: spline.points [[x, y], ...] de ${closed ? 3 : 2} a 500 puntos`); continue; }
+          const ps = raw.map((p, q) => pt(p, `${w}.points[${q}]`));
+          if (ps.some((p, q) => q > 0 && Math.hypot(p[0] - ps[q - 1][0], p[1] - ps[q - 1][1]) < 1e-6)) errors.push(`${w}: spline con dos puntos seguidos iguales`);
+          out.push({ kind: 'spline', points_mm: ps, ...(closed ? { closed: true } : {}), ...(e.construction ? { construction: true } : {}) }); }
+        else errors.push(`${w}: entidad ${kind} no soportada (line, rect, poly, circle, arc, slot, spline)`);
       }
       // distances between any two points along the sketch axes (e.g. 40 between two hole centres = L - 2*e)
       const uniq = pts.filter((q, i) => pts.findIndex(r => r.v[0] === q.v[0] && r.v[1] === q.v[1]) === i).slice(0, 40);
@@ -180,7 +189,15 @@ export function resolveIR(ir) {
       if (!Array.isArray(f.edges) || !f.edges.length) errors.push(`${where}: edges [{near:[x,y,z]}]`);
       step.refs.edges = (f.edges ?? []).map((e, k) => P3(e.near, `${where}.edges[${k}].near`));
       if (f.op === 'fillet') { step.args = { radius_mm: E(f.radius, where + '.radius') }; step.feature_dims = [{ dim: 'D1', expr: exprOf(f.radius), value: step.args.radius_mm }]; }
-      else step.args = { distance_mm: E(f.distance, where + '.distance'), angle_deg: f.angle !== undefined ? E(f.angle, where + '.angle') : 45 };   // v3.7: the chamfer op requires angle_deg; drawings say 1x45 -> 45 by default
+      // v3.7: angle defaults to 45 (drawings say 1x45). v3.27: distance2 = distance-distance chamfer (no angle then); flip swaps
+      // the sides; distance_face_near = a point on the face that distance is measured on: the worker measures both legs, flips or
+      // splits the chamfer until each edge has distance on that face, and checks the removed volume (chamfer_check)
+      else { if (f.distance2 !== undefined && f.angle !== undefined) errors.push(`${where}: chamfer con angle (ángulo-distancia) o con distance2 (distancia-distancia), no los dos`);
+        if (f.flip !== undefined && typeof f.flip !== 'boolean') errors.push(`${where}: flip true|false`);
+        step.args = { distance_mm: E(f.distance, where + '.distance'),
+          ...(f.distance2 !== undefined ? { distance2_mm: E(f.distance2, where + '.distance2') } : { angle_deg: f.angle !== undefined ? E(f.angle, where + '.angle') : 45 }),
+          ...(f.flip === true ? { flip: true } : {}), ...(f.distance_face_near !== undefined ? { distance_face_point_mm: P3(f.distance_face_near, where + '.distance_face_near') } : {}) };
+        if (step.args.distance2_mm !== undefined && !(step.args.distance2_mm > 0)) errors.push(`${where}: distance2 > 0`); }
     } else if (f.op === 'hole') {
       if (f.standard !== undefined && !['iso', 'ansi_metric'].includes(f.standard)) errors.push(`${where}: standard iso|ansi_metric`);
       step.args = { type: f.type ?? 'hole', size: String(f.size ?? ''), ...(f.standard ? { standard: f.standard } : {}), point_mm: P3(f.at, where + '.at'), ...(f.depth !== undefined ? { depth_mm: E(f.depth, where + '.depth') } : {}),

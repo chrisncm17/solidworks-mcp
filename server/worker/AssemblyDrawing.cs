@@ -16,11 +16,26 @@ partial class Worker {
   if(op!="drawing_new")return false;
   string path=Str(a,"path");if(!Path.IsPathRooted(path)||Path.GetFullPath(path)!=path||!path.EndsWith(".slddrw",StringComparison.OrdinalIgnoreCase))throw new Exception("path must be an absolute .SLDDRW path");
   string folder=Path.GetFullPath(Path.Combine(Root,"drawings"))+Path.DirectorySeparatorChar;
-  if(!path.StartsWith(folder,StringComparison.OrdinalIgnoreCase))throw new Exception("drawing_new writes only inside "+folder);
+  // v3.35 directly in drawings (a subfolder is not managed: the drawing could not be saved, resumed or closed)
+  if(!string.Equals(Path.GetDirectoryName(path)+Path.DirectorySeparatorChar,folder,StringComparison.OrdinalIgnoreCase))throw new Exception("drawing_new writes only directly inside "+folder+" (no subfolders)");
   Directory.CreateDirectory(folder);
   // Codex review: a junction anywhere on the way would let the drawing land outside generated
   if(!InsideRoot(path))throw new Exception("drawing_new writes only inside the managed folder (no links)");
   if(File.Exists(path))throw new Exception("File already exists (never overwritten): "+path);
+  // v3.35 from_drawing: the new drawing starts as a COPY of an existing .SLDDRW (its sheets, sheet format / title block, document
+  // settings and properties), e.g. the school title-block drawing. The source is only read (File.Copy), never opened or changed.
+  if(a.ContainsKey("from_drawing")){string src=Str(a,"from_drawing");
+   if(!Path.IsPathRooted(src)||!File.Exists(src)||!src.EndsWith(".slddrw",StringComparison.OrdinalIgnoreCase))throw new Exception("from_drawing must be an existing absolute .SLDDRW");
+   if(string.Equals(Path.GetFileNameWithoutExtension(src),Path.GetFileNameWithoutExtension(path),StringComparison.OrdinalIgnoreCase))throw new Exception("Give the copy another name than "+Path.GetFileName(src)+" (SolidWorks cannot open two files with the same name)");
+   File.Copy(src,path,false);File.SetAttributes(path,FileAttributes.Normal);
+   int oe=0,ow=0;var dc=sw.OpenDoc6(path,(int)swDocumentTypes_e.swDocDRAWING,(int)swOpenDocOptions_e.swOpenDocOptions_Silent,"",ref oe,ref ow) as IModelDoc2;
+   if(dc==null)throw new Exception("The copy "+path+" could not be opened (error "+oe+"); it stays on disk");
+   string cid=Guid.NewGuid().ToString("N");owned.Add(cid,dc);lastDoc=dc;var cdr=(IDrawingDoc)dc;
+   var sheets=new List<object>();
+   foreach(string n in (string[])cdr.GetSheetNames()??new string[0]){var q=(ISheet)cdr.get_Sheet(n);double sw0=0,sh0=0;q.GetSize(ref sw0,ref sh0);
+    sheets.Add(new{name=n,width_mm=Math.Round(sw0*1000,1),height_mm=Math.Round(sh0*1000,1),format=q.GetTemplateName()});}
+   result=new{document_id=cid,path=dc.GetPathName(),sheet=((ISheet)cdr.GetCurrentSheet()).GetName(),from_drawing=src,sheets=sheets,warnings=ow,
+    note="A copy of "+Path.GetFileName(src)+" (the original was only read). Add one sheet per part with sw_drawing_sheets add + format_from_drawing (same source) and fill each title block with sw_drawing_edit title_fields."};return true;}
   string template=Str(a,"template");if(!File.Exists(template)||!template.EndsWith(".drwdot",StringComparison.OrdinalIgnoreCase))throw new Exception("Existing DRWDOT template required");
   double w=Num(a,"width_mm"),h=Num(a,"height_mm");if(w<50||h<50||w>5000||h>5000)throw new Exception("width_mm/height_mm between 50 and 5000");
   var d=(IModelDoc2)sw.NewDocument(template,(int)swDwgPaperSizes_e.swDwgPapersUserDefined,w/1000,h/1000);if(d==null)throw new Exception("New drawing failed");

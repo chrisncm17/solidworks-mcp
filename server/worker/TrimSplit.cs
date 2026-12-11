@@ -9,12 +9,47 @@ using SolidWorks.Interop.swconst;
 // tool crosses them (intersection with a plane or surface, or the projection of a tool sketch) and the new pieces that hold no keep
 // point are deleted. The two features stay in the tree (Línea de partición, Eliminar cara).
 partial class Worker {
+ // v3.31 the pieces to delete are the split pieces NOT connected to a piece with a keep point. Connected = sharing an edge that is
+ // (part of) an edge the faces had before the split; the split line's own edges are never crossed. Before: every new piece without its
+ // own keep point went, so a wall of several faces (spline, arcs, line) kept only the face that held the point.
+ static List<double[][]> EdgePolys(IEnumerable<IFace2> faces){
+  var polys=new List<double[][]>();var seen=new HashSet<object>();
+  foreach(var f in faces)foreach(IEdge e in (object[])f.GetEdges()??new object[0]){if(!seen.Add(e))continue;
+   try{var c=(ICurve)e.GetCurve();var cp=(double[])e.GetCurveParams2();if(c==null||cp==null||cp.Length<8)continue;
+    int k=c.IsLine()?1:200;var pts=new double[k+1][];
+    for(int i=0;i<=k;i++){double u=cp[6]+(cp[7]-cp[6])*i/k;var ev=(double[])c.Evaluate2(u,0);pts[i]=new[]{ev[0],ev[1],ev[2]};}
+    if(c.IsLine()){pts[0]=new[]{cp[0],cp[1],cp[2]};pts[1]=new[]{cp[3],cp[4],cp[5]};}
+    polys.Add(pts);}catch{}}
+  return polys;
+ }
+ static double SegDist(double[] p,double[] a,double[] b){double[] ab={b[0]-a[0],b[1]-a[1],b[2]-a[2]};double l2=ab[0]*ab[0]+ab[1]*ab[1]+ab[2]*ab[2];
+  double t=l2<1e-30?0:Math.Max(0,Math.Min(1,((p[0]-a[0])*ab[0]+(p[1]-a[1])*ab[1]+(p[2]-a[2])*ab[2])/l2));
+  double x=a[0]+t*ab[0]-p[0],y=a[1]+t*ab[1]-p[1],z=a[2]+t*ab[2]-p[2];return Math.Sqrt(x*x+y*y+z*z);}
+ static bool OnOldEdge(IEdge e,List<double[][]> old){
+  try{var c=(ICurve)e.GetCurve();var cp=(double[])e.GetCurveParams2();if(c==null||cp==null||cp.Length<8)return false;
+   var m=(double[])c.Evaluate2((cp[6]+cp[7])/2,0);var p=new[]{m[0],m[1],m[2]};
+   foreach(var pl in old)for(int i=0;i+1<pl.Length;i++)if(SegDist(p,pl[i],pl[i+1])<5e-5)return true;}catch{}
+  return false;
+ }
+ static List<IFace2> UnconnectedPieces(List<IFace2> faces1,List<IFace2> held,List<IFace2> fresh,List<double[][]> old){
+  // faces compared by area and box (the same face can come back as another COM wrapper from an edge)
+  Func<IFace2,string> key=f=>{var b=(double[])f.GetBox();return Math.Round(f.GetArea()*1e9,1)+"|"+string.Join(",",b.Select(v=>Math.Round(v*1e5)));};
+  var all=new HashSet<string>(faces1.Select(key));var reached=new HashSet<string>(held.Select(key));var queue=new Queue<IFace2>(held);
+  while(queue.Count>0){var f=queue.Dequeue();
+   foreach(IEdge e in (object[])f.GetEdges()??new object[0]){var two=e.GetTwoAdjacentFaces2() as object[];if(two==null)continue;
+    foreach(var o in two){var g=o as IFace2;if(g==null)continue;var kg=key(g);if(!all.Contains(kg)||reached.Contains(kg))continue;if(!OnOldEdge(e,old))continue;reached.Add(kg);queue.Enqueue(g);}}}
+  // an unsplit face goes too when it lies in a body that keeps something and nothing kept reaches it (a wall wholly outside the tool)
+  Func<IFace2,string> body=f=>{try{return ((IBody2)f.GetBody()).Name;}catch{return "";}};
+  var keepBodies=new HashSet<string>(held.Select(body));
+  var freshKeys=new HashSet<string>(fresh.Select(key));
+  return faces1.Where(f=>{var k=key(f);return !reached.Contains(k)&&(freshKeys.Contains(k)||keepBodies.Contains(body(f)));}).ToList();
+ }
  static object TrimBySplit(IModelDoc2 d,Dictionary<string,object> a,List<IBody2> targets,List<IBody2> tools,IFeature toolSketch,IFeature toolPlane,List<double[]> keep,List<string> tried){
   if(targets.Count==0)return null;
   if(Flag(a,"mutual"))return MutualBySplit(d,targets,keep,tried);
   var fm=d.FeatureManager;
   Func<List<IFace2>> targetFaces=()=>BodiesOf(d,1).Where(b=>keep.Any(k=>BodyDistMm(b,k)<0.05)||targets.Any(t=>t.Name==b.Name)).SelectMany(b=>((object[])b.GetFaces()??new object[0]).Cast<IFace2>()).ToList();
-  var faces0=targetFaces();var areas0=faces0.Select(f=>f.GetArea()*1e6).ToList();int n0=faces0.Count;
+  var faces0=targetFaces();var areas0=faces0.Select(f=>f.GetArea()*1e6).ToList();int n0=faces0.Count;var old0=EdgePolys(faces0);
   var had=new HashSet<string>(FeatureNames(d));IFeature split=null;
   if(toolSketch!=null){
    d.ClearSelection2(true);
@@ -39,8 +74,9 @@ partial class Worker {
   var faces1=targetFaces();
   if(faces1.Count<=n0){tried.Add("the split line divided no face ("+n0+" faces before and after)");return null;}
   // the new pieces (an area no face had before) that hold no keep point go
-  var drop=faces1.Where(f=>{double ar=f.GetArea()*1e6;return !areas0.Any(x=>Math.Abs(x-ar)<1e-4*Math.Max(1,x))&&!keep.Any(k=>FaceDistMm(f,k)<0.05);}).ToList();
+  var fresh=faces1.Where(f=>{double ar=f.GetArea()*1e6;return !areas0.Any(x=>Math.Abs(x-ar)<1e-4*Math.Max(1,x));}).ToList();
   var held=faces1.Where(f=>keep.Any(k=>FaceDistMm(f,k)<0.05)).ToList();
+  var drop=UnconnectedPieces(faces1,held,fresh,old0);
   if(drop.Count==0||held.Count==0){tried.Add("after the split: "+drop.Count+" pieces to delete, "+held.Count+" with a keep point; nothing deleted");return null;}
   var had2=new HashSet<string>(FeatureNames(d));
   d.ClearSelection2(true);foreach(var f in drop)Mark(d,f,0,"piece to delete");
@@ -154,7 +190,7 @@ partial class Worker {
   Func<string,IBody2> byName=n=>BodiesOf(d,1).FirstOrDefault(b=>b.Name==n);
   Func<List<IFace2>> allFaces=()=>names.Select(byName).Where(b=>b!=null).SelectMany(b=>((object[])b.GetFaces()??new object[0]).Cast<IFace2>()).ToList();
   Action undo=()=>{for(int i=made.Count-1;i>=0;i--)DropFeature(d,made[i]);};
-  var areas0=allFaces().Select(x=>x.GetArea()*1e6).ToList();int n0=areas0.Count;
+  var faces0=allFaces();var areas0=faces0.Select(x=>x.GetArea()*1e6).ToList();int n0=areas0.Count;var old0=EdgePolys(faces0);
   // the sketch each body was made from, taken before any split line (a split line also has a sketch parent)
   var sketches=names.Select(n=>{var ob=byName(n);return ob==null?null:((object[])ob.GetFeatures()??new object[0]).Cast<IFeature>().SelectMany(x=>((object[])x.GetParents()??new object[0]).Cast<IFeature>()).FirstOrDefault(x=>x.GetTypeName2()=="ProfileFeature");}).ToList();
   // v3.23 a tube that is not an extrusion (revolve, sweep, or a sketch that is not its section): when every face is the same
@@ -192,8 +228,9 @@ partial class Worker {
   }
   var faces1=allFaces();
   if(faces1.Count<=n0){tried.Add("the split lines divided no face ("+n0+" faces before and after)");undo();return null;}
-  var drop=faces1.Where(x=>{double ar=x.GetArea()*1e6;return !areas0.Any(y=>Math.Abs(y-ar)<1e-4*Math.Max(1,y))&&!keep.Any(k=>FaceDistMm(x,k)<0.05);}).ToList();
+  var fresh=faces1.Where(x=>{double ar=x.GetArea()*1e6;return !areas0.Any(y=>Math.Abs(y-ar)<1e-4*Math.Max(1,y));}).ToList();
   var held=faces1.Where(x=>keep.Any(k=>FaceDistMm(x,k)<0.05)).ToList();
+  var drop=UnconnectedPieces(faces1,held,fresh,old0);
   if(drop.Count==0||held.Count==0){tried.Add("after the splits: "+drop.Count+" pieces to delete, "+held.Count+" with a keep point; nothing deleted");undo();return null;}
   var had2=new HashSet<string>(FeatureNames(d));
   d.ClearSelection2(true);foreach(var x in drop)Mark(d,x,0,"piece to delete");

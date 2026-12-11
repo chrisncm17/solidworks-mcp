@@ -68,7 +68,11 @@ partial class Worker {
  static List<string> OtherWorkersDocuments(string skipKey){
   var r=new List<string>();if(!Directory.Exists(WorkersDir))return r;int me=Process.GetCurrentProcess().Id;
   foreach(var f in Directory.GetFiles(WorkersDir,"*.json")){int pid;if(!int.TryParse(Path.GetFileNameWithoutExtension(f),out pid)||pid==me)continue;
-   bool alive=false;try{alive=!Process.GetProcessById(pid).HasExited;}catch{}
+   // v3.39: Windows reuses PIDs. A dead worker's registry whose PID now belongs to another program (sihost) blocked
+   // instance stop forever, so the process must still be a worker; and documents of a dedicated SolidWorks that is gone died with it.
+   bool alive=false;try{var pr=Process.GetProcessById(pid);alive=!pr.HasExited&&pr.ProcessName.StartsWith("Worker",StringComparison.OrdinalIgnoreCase);}catch{}
+   if(alive){try{var j0=Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(f));string k0=j0.ContainsKey("key")?Convert.ToString(j0["key"]):"";int sp;
+     if(k0.StartsWith("dedicated|")&&int.TryParse(k0.Substring(10),out sp)){bool swAlive=false;try{var sw=Process.GetProcessById(sp);swAlive=!sw.HasExited&&sw.ProcessName.StartsWith("SLDWORKS",StringComparison.OrdinalIgnoreCase);}catch{}if(!swAlive)alive=false;}}catch{}}
    if(!alive){try{File.Delete(f);}catch{}continue;}
    try{var j=Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(f));if(skipKey!=null&&j.ContainsKey("key")&&Convert.ToString(j["key"])==skipKey)continue;foreach(var p in Items(j["documents"]))r.Add(Convert.ToString(p));}catch{r.Add("(unreadable registry of worker "+pid+")");}}
   return r;

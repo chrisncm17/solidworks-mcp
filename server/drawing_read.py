@@ -5,6 +5,50 @@ import sys, json, math, re, os
 
 MM = 25.4 / 72
 
+def page_words(p):
+    """Words of one pypdf page: text, glyph box (mm, top-left of the crop box), angle and font size."""
+    # Flatten inherited page rotation so extraction and WinRT render share axes.
+    if p.rotation: p.transfer_rotation_to_content()
+    box=p.cropbox
+    unit=float(p.get('/UserUnit',1))
+    factor=MM*unit
+    words=[]
+    def visitor(text, cm, tm, font, font_size):
+        if not text.strip(): return
+        # PDF text matrix followed by current transformation matrix.
+        def transform(x,y):
+            tx=x*tm[0]+y*tm[2]+tm[4]; ty=x*tm[1]+y*tm[3]+tm[5]
+            return ((tx*cm[0]+ty*cm[2]+cm[4]-float(box.left))*factor,
+                    (float(box.top)-(tx*cm[1]+ty*cm[3]+cm[5]))*factor)
+        origin=transform(0,0); axis=transform(1,0)
+        angle=math.degrees(math.atan2(-(axis[1]-origin[1]),axis[0]-origin[0]))
+        widths=font.get('/Widths') if font else None
+        first=int(font.get('/FirstChar',0)) if font else 0
+        # Composite fonts need character-code/CMap mapping: do not treat Unicode as glyph IDs.
+        widths=widths if font and font.get('/Subtype')!='/Type0' else None
+        def advance(s):
+            return sum(float(widths[ord(c)-first])/1000*font_size if widths and 0<=ord(c)-first<len(widths) else font_size*0.5 for c in s)
+        for match in re.finditer(r'\S+',text):
+            x=advance(text[:match.start()]); width=advance(match.group())
+            corners=[transform(x,-font_size*.2),transform(x+width,-font_size*.2),transform(x,font_size*.8),transform(x+width,font_size*.8)]
+            bbox=[min(c[0] for c in corners),min(c[1] for c in corners),max(c[0] for c in corners),max(c[1] for c in corners)]
+            words.append(dict(text=match.group(),bbox_mm=bbox,angle_deg=angle,
+                              font_size_mm=math.dist(transform(0,0),transform(0,font_size)),bbox_estimated=True))
+    p.extract_text(visitor_text=visitor)
+    return words
+
+def page_list(spec, n, auto_max):
+    """v3.29 analyze: the pages to detail. "3" or "5-8,12" (pages past the end are ignored); none given: every page of a
+    short PDF (n <= auto_max) and none of a long one (it gets contact sheets)."""
+    if not spec: return list(range(1, n+1)) if n <= auto_max else []
+    s=set()
+    for part in str(spec).split(','):
+        m=re.match(r'^(\d+)(?:-(\d+))?$', part.strip())
+        if not m: raise ValueError('pages: usa "3" o "5-8,12"')
+        lo=int(m.group(1)); hi=int(m.group(2) or lo)
+        s.update(range(max(1,lo), min(n,hi)+1))
+    return sorted(s)
+
 def main(a):
     if a.get('output'):
         allowed=os.path.realpath(os.path.join(os.path.dirname(__file__),'generated','drawing_read'))
@@ -36,6 +80,14 @@ def main(a):
                     if obj.get('/Subtype') == '/Form' and has_image(obj.get('/Resources'), seen): return True
                 return False
             pages.append(dict(page=n+1, size_mm=[w*MM*unit,h*MM*unit], has_images=has_image(p.get('/Resources'),set())))
+        if a['action'] == 'analyze_text':
+            # v3.29 speed: the page list AND the words of every detailed page in one process (pypdf loads once)
+            want=page_list(a.get('pages'), len(pages), int(a.get('auto_max', 6)))
+            words={}; errors={}
+            for n in want:
+                try: words[str(n)]=page_words(reader.pages[n-1])
+                except Exception as e: errors[str(n)]=str(e) or type(e).__name__
+            return dict(path=a['path'], page_count=len(pages), pages=pages, want=want, words=words, errors=errors)
         p = reader.pages[page_number-1]
         size = pages[page_number-1]['size_mm']
         if a['action'] == 'info': return dict(path=a['path'], page_count=len(pages), pages=pages)
@@ -57,34 +109,7 @@ def main(a):
             return dict(path=a['path'],page_count=count,pages=frames)
         size = list(image.size)
     if a['action']=='text':
-        # Flatten inherited page rotation so extraction and WinRT render share axes.
-        if p.rotation: p.transfer_rotation_to_content()
-        box=p.cropbox
-        unit=float(p.get('/UserUnit',1))
-        factor=MM*unit
-        words=[]
-        def visitor(text, cm, tm, font, font_size):
-            if not text.strip(): return
-            # PDF text matrix followed by current transformation matrix.
-            def transform(x,y):
-                tx=x*tm[0]+y*tm[2]+tm[4]; ty=x*tm[1]+y*tm[3]+tm[5]
-                return ((tx*cm[0]+ty*cm[2]+cm[4]-float(box.left))*factor,
-                        (float(box.top)-(tx*cm[1]+ty*cm[3]+cm[5]))*factor)
-            origin=transform(0,0); axis=transform(1,0)
-            angle=math.degrees(math.atan2(-(axis[1]-origin[1]),axis[0]-origin[0]))
-            widths=font.get('/Widths') if font else None
-            first=int(font.get('/FirstChar',0)) if font else 0
-            # Composite fonts need character-code/CMap mapping: do not treat Unicode as glyph IDs.
-            widths=widths if font and font.get('/Subtype')!='/Type0' else None
-            def advance(s):
-                return sum(float(widths[ord(c)-first])/1000*font_size if widths and 0<=ord(c)-first<len(widths) else font_size*0.5 for c in s)
-            for match in re.finditer(r'\S+',text):
-                x=advance(text[:match.start()]); width=advance(match.group())
-                corners=[transform(x,-font_size*.2),transform(x+width,-font_size*.2),transform(x,font_size*.8),transform(x+width,font_size*.8)]
-                bbox=[min(c[0] for c in corners),min(c[1] for c in corners),max(c[0] for c in corners),max(c[1] for c in corners)]
-                words.append(dict(text=match.group(),bbox_mm=bbox,angle_deg=angle,
-                                  font_size_mm=math.dist(transform(0,0),transform(0,font_size)),bbox_estimated=True))
-        p.extract_text(visitor_text=visitor)
+        words=page_words(p)
         region=a.get('region_mm')
         if region:
             if region[2]>size[0]+.01 or region[3]>size[1]+.01: raise ValueError('region_mm fuera de página')

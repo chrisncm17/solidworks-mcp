@@ -11,6 +11,22 @@ export class WorkerClient {
     this.args = args;
     this.chain = Promise.resolve();
     this.failed = null;
+    // v3.40 autosave (autoguardado): every SW_AUTOSAVE_MIN minutes (default 5, 0 = off), if any call ran since the last one,
+    // the worker saves a COPY of each document it has open with unsaved changes in generated\autosave (Autosave.cs). It waits
+    // its turn in the queue like any call, so it never runs in the middle of an operation.
+    const min = Number(process.env.SW_AUTOSAVE_MIN ?? 5);
+    this.autosaveMs = Number.isFinite(min) && min > 0 ? Math.max(1, min) * 60000 : 0;
+    this.activity = 0;
+    this.lastAutosave = null;
+    if (this.autosaveMs) (this.autosaveTimer = setInterval(() => this.autosave(), this.autosaveMs)).unref?.();
+  }
+  autosave() {
+    if (!this.child || this.failed || !this.activity || this.autosaving) return null;
+    this.activity = 0; this.autosaving = true;
+    return this.call('autosave', { action: 'now' }, { timeoutMs: 0, quiet: true })
+      .then(r => { this.lastAutosave = { at: new Date().toISOString(), ok: r.ok, result: r.result ?? r.error }; return r; },
+        e => { this.lastAutosave = { at: new Date().toISOString(), ok: false, error: e.message }; return null; })
+      .finally(() => { this.autosaving = false; });
   }
   start() {
     if (this.failed) throw this.failed;
@@ -41,8 +57,9 @@ export class WorkerClient {
   // hardTimeoutMs is killed.
   // timeoutMs: per-call soft timeout (0 = none; the hard timeout still applies). Builds use 0: they already run as a tracked job,
   // and a 68-mate assembly_batch passed 150 s, so the build gave up and left the assembly open, unsaved and unverified.
-  call(operation, args, { signal, timeoutMs = this.timeoutMs } = {}) {
+  call(operation, args, { signal, timeoutMs = this.timeoutMs, quiet = false } = {}) {
     const request = JSON.stringify({ operation, arguments: args }) + '\n';
+    if (!quiet && !['autosave', 'status', 'instance'].includes(operation)) this.activity++;
     let t0 = 0, onStart = () => {};
     const run = this.chain.then(() => {
       if (signal?.aborted) throw new Error('Request cancelled before CAD execution');
@@ -82,5 +99,5 @@ export class WorkerClient {
     });
   }
   takeLate() { const l = this.late; this.late = []; return l; }
-  close() { this.fail(new Error('MCP worker channel closed; do not retry an interrupted edit without inspecting its outcome.')); }
+  close() { clearInterval(this.autosaveTimer); this.fail(new Error('MCP worker channel closed; do not retry an interrupted edit without inspecting its outcome.')); }
 }

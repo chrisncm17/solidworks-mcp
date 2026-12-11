@@ -24,6 +24,8 @@ partial class Worker {
   var f=AllFeatures(d).FirstOrDefault(x=>x.Name==Str(a,"name"));if(f==null)throw new Exception("Feature not found: "+Str(a,"name"));
   bool warn;int code=f.GetErrorCode2(out warn);
   var info=new Dictionary<string,object>{{"name",f.Name},{"type",f.GetTypeName2()},{"error_code",code},{"error_name",Enum.GetName(typeof(swFeatureError_e),code)},{"is_warning",warn},{"suppressed",f.IsSuppressed()},{"parents",FiNames(f.GetParents())},{"children",FiNames(f.GetChildren())}};
+  // v3.47 the dimensions of the feature (name for sw_set_dimension, value in mm or degrees), so a feature built earlier can be changed without guessing its names
+  try{var dl=new List<object>();for(var o=f.GetFirstDisplayDimension();o!=null&&dl.Count<60;o=f.GetNextDisplayDimension(o)){var dd=o as IDisplayDimension;var dm=dd==null?null:dd.GetDimension2(0) as IDimension;if(dm==null)continue;string fn=dm.FullName??"";int at=fn.LastIndexOf('@');if(at>0&&fn.IndexOf('@')!=at)fn=fn.Substring(0,at);bool ang=false;try{ang=dd.GetType()==(int)swDimensionType_e.swAngularDimension;}catch{}dl.Add(new{name=fn,value=ang?Math.Round(dm.SystemValue*180/Math.PI,4):Math.Round(dm.SystemValue*1000,4),unit=ang?"deg":"mm"});}if(dl.Count>0)info["dimensions"]=dl;}catch(Exception ed){info["dimensions"]="err: "+ed.Message;}
   object def=null;try{def=f.GetDefinition();}catch(Exception e0){info["definition"]="err: "+e0.Message;}
   var ex=def as IExtrudeFeatureData2;
   if(ex!=null){

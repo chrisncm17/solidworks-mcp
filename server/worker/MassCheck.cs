@@ -43,16 +43,23 @@ partial class Worker {
  // sw_open_project when it is a user file); save with sw_save include_references:true.
  static bool TrySetMaterial(string op,Dictionary<string,object>a,IModelDoc2 d,out object result){
   result=null;if(op!="set_material")return false;
-  string want=Str(a,"material");string db=a.ContainsKey("database")?Str(a,"database"):"SOLIDWORKS Materials";
+  string want=Str(a,"material");string dbArg=a.ContainsKey("database")?Str(a,"database"):"SOLIDWORKS Materials";
+  // v3.27 the database is resolved BEFORE touching anything: a .sldmat path in a registered folder becomes its name; anything
+  // else answers with the registered folders and their databases (NotModifiedException: the document stays editable and savable)
+  var dbFolders=MaterialDbFolders();var dbFiles=MaterialDbFiles(dbFolders);string db=ResolveMaterialDb(dbArg,dbFolders,dbFiles);
   IPartDoc part;string cfg;string label;IComponent2 comp=null;
-  if(d.GetType()==1){part=(IPartDoc)d;cfg=((IConfiguration)d.ConfigurationManager.ActiveConfiguration).Name;label=d.GetTitle();if(a.ContainsKey("component"))throw new Exception("component is only for assemblies");}
-  else if(d.GetType()==2){if(!a.ContainsKey("component"))throw new Exception("In an assembly give component (e.g. Abrazadera-1); all instances of that part file get the material");
-   comp=CompByName((IAssemblyDoc)d,Str(a,"component"));var md=comp.GetModelDoc2() as IModelDoc2;if(md==null||md.GetType()!=1)throw new Exception(comp.Name2+" is not a resolved part");
-   if(recoveryPending.Contains(md.GetPathName()))throw new Exception(Path.GetFileName(md.GetPathName())+" is blocked after an altered state; close without saving");
+  if(d.GetType()==1){part=(IPartDoc)d;cfg=((IConfiguration)d.ConfigurationManager.ActiveConfiguration).Name;label=d.GetTitle();if(a.ContainsKey("component"))throw new NotModifiedException("component is only for assemblies");}
+  else if(d.GetType()==2){if(!a.ContainsKey("component"))throw new NotModifiedException("In an assembly give component (e.g. Abrazadera-1); all instances of that part file get the material");
+   comp=CompByName((IAssemblyDoc)d,Str(a,"component"));var md=comp.GetModelDoc2() as IModelDoc2;if(md==null||md.GetType()!=1)throw new NotModifiedException(comp.Name2+" is not a resolved part");
+   if(recoveryPending.Contains(md.GetPathName()))throw new NotModifiedException(Path.GetFileName(md.GetPathName())+" is blocked after an altered state; close without saving");
    part=(IPartDoc)md;cfg=comp.ReferencedConfiguration;label=Path.GetFileName(md.GetPathName());}
-  else throw new Exception("set_material needs a part or an assembly");
+  else throw new NotModifiedException("set_material needs a part or an assembly");
   var lib=FindMaterial(want);
-  var candidates=new List<string>{want};if(lib!=null){if(lib.es!=null)candidates.Add(lib.es);if(lib.en!=null)candidates.Add(lib.en);}
+  // v3.27 a custom database: the material must be in it (its real spelling is used); its density is reported with the result
+  CustomMat cm=null;
+  if(!IsStandardDb(db)){var inDb=CustomMaterials(dbFiles).Where(c=>string.Equals(c.db,db,StringComparison.OrdinalIgnoreCase)).ToList();cm=FindCustomMaterial(inDb,db,want);
+   if(cm==null&&inDb.Count>0)throw new NotModifiedException("Material '"+want+"' is not in the database "+db+" (its materials: "+string.Join(", ",inDb.Select(c=>c.name).Take(40))+"); nothing was changed");}
+  var candidates=new List<string>{want};if(cm!=null)candidates.Insert(0,cm.name);if(lib!=null){if(lib.es!=null)candidates.Add(lib.es);if(lib.en!=null)candidates.Add(lib.en);}
   string before;string bdb;before=part.GetMaterialPropertyName2(cfg,out bdb);
   string got=null;string gdb="";
   foreach(var name in candidates.Distinct()){part.SetMaterialPropertyName2(cfg,db,name);got=part.GetMaterialPropertyName2(cfg,out gdb);var g=FindMaterial(got);
@@ -61,10 +68,14 @@ partial class Worker {
   if(got==null||(lib!=null&&(gm==null||gm.id!=lib.id))){
    // put the previous material back (or none) so a failed request leaves nothing changed
    try{part.SetMaterialPropertyName2(cfg,bdb??"",before??"");}catch{}
-   throw new Exception("Material '"+want+"' could not be assigned from "+db+(lib==null?" (not found in the SolidWorks library: check the spelling, e.g. Hierro dúctil, Oro puro, Caucho, AISI 304, AISI 1020)":"")+"; previous material kept: "+(string.IsNullOrEmpty(before)?"none":before));}
+   string why="Material '"+want+"' could not be assigned from "+db+(lib==null&&cm==null?(IsStandardDb(db)?" (not found in the SolidWorks library: check the spelling, e.g. Hierro dúctil, Oro puro, Caucho, AISI 304, AISI 1020; a custom material needs database = the name of its .sldmat)":" (databases in the registered folders: "+DbList(dbFiles)+")"):"");
+   // v3.27 the previous material is back (read again): nothing changed, so the document is NOT blocked for saving
+   string after=null,adb;try{after=part.GetMaterialPropertyName2(cfg,out adb);}catch{}
+   if((after??"")==(before??""))throw new NotModifiedException(why+"; previous material kept: "+(string.IsNullOrEmpty(before)?"none":before));
+   throw new Exception(why+"; the previous material ("+(string.IsNullOrEmpty(before)?"none":before)+") could NOT be put back: it now has "+(string.IsNullOrEmpty(after)?"none":after));}
   ((IModelDoc2)part).ForceRebuild3(false);if(d!=part)d.ForceRebuild3(false);
   var mp=(IMassProperty2)((IModelDoc2)part).Extension.CreateMassProperty2();mp.UseSystemUnits=true;mp.Recalculate();
-  result=new{part=label,configuration=cfg,requested=want,assigned=got,database=gdb,library_id=gm==null?(int?)null:gm.id,density_kg_m3=Math.Round(mp.Density,3),part_mass_g=Math.Round(mp.Mass*1000,4),previous=string.IsNullOrEmpty(before)?null:before,
+  result=new{part=label,configuration=cfg,requested=want,assigned=got,database=gdb,database_requested=dbArg==db?null:dbArg,database_density_kg_m3=cm==null||double.IsNaN(cm.density)?(double?)null:cm.density,library_id=gm==null?(int?)null:gm.id,density_kg_m3=Math.Round(mp.Density,3),part_mass_g=Math.Round(mp.Mass*1000,4),previous=string.IsNullOrEmpty(before)?null:before,
    note=d.GetType()==2?"The PART file changed: save with sw_save include_references:true. Every instance of "+label+" uses this material.":"Unsaved until sw_save."};
   return true;
  }
@@ -85,8 +96,9 @@ partial class Worker {
   Func<double,double> L=x=>Math.Round(x/LenToMm[lu],6);Func<double,double> M=x=>Math.Round(x/MassToG[mu],6);
   // ---- per part
   var parts=new List<Dictionary<string,object>>();var notes=new List<string>();
-  if(d.GetType()==1){var pd=(IPartDoc)d;string db;string mat=pd.GetMaterialPropertyName2("",out db);
-   parts.Add(new Dictionary<string,object>{{"part",d.GetTitle()},{"count",1},{"material",string.IsNullOrEmpty(mat)?null:mat},{"density_kg_m3",Math.Round(tot[5],3)},{"mass_each",M(tot[0])},{"volume_mm3",Math.Round(tot[1],3)}});
+  if(d.GetType()==1){var pd=(IPartDoc)d;string db;string mat=pd.GetMaterialPropertyName2("",out db);bool povr=false;
+   try{var pmp=(IMassProperty2)d.Extension.CreateMassProperty2();var oo=pmp.GetOverrideOptions() as IMassPropertyOverrideOptions;povr=oo!=null&&(oo.OverrideMass||oo.OverrideCenterOfMass);}catch{}
+   parts.Add(new Dictionary<string,object>{{"part",d.GetTitle()},{"count",1},{"material",string.IsNullOrEmpty(mat)?null:mat},{"density_kg_m3",Math.Round(tot[5],3)},{"mass_each",M(tot[0])},{"volume_mm3",Math.Round(tot[1],3)},{"material_database",string.IsNullOrEmpty(db)?null:db},{"material_known",true},{"mass_override",povr}});
    if(string.IsNullOrEmpty(mat))notes.Add("The part has NO material: SolidWorks uses its default density ("+Math.Round(tot[5],1)+" kg/m³).");}
   else{
    var asm=(IAssemblyDoc)d;var groups=new Dictionary<string,Dictionary<string,object>>();
@@ -118,25 +130,37 @@ partial class Worker {
   mt[2]=mw.ElapsedMilliseconds;foreach(var g in parts)g.Remove("_m");
   // ---- expected materials from the drawing table (e.g. Hierro ductil, Oro puro): same library material (matid) in any language
   var matChecks=new List<object>();
+  // v3.27 materials of the custom databases in the registered folders (read at most once per call, only when needed)
+  List<CustomMat> customMats=null;Func<List<CustomMat>> customs=()=>{if(customMats==null)customMats=CustomMaterials(MaterialDbFiles(MaterialDbFolders()));return customMats;};
   if(a.ContainsKey("expected_materials"))foreach(Dictionary<string,object> em in Items(a["expected_materials"])){
-   string pname=Str(em,"part"),want=Str(em,"material");var lib=FindMaterial(want);
+   string pname=Str(em,"part"),want=Str(em,"material");var lib=FindMaterial(want);var cwant=lib==null?FindCustomMaterial(customs(),null,want):null;
+   double? expDens=lib!=null?lib.density:(cwant!=null&&!double.IsNaN(cwant.density)?(double?)cwant.density:null);
    string q=Fold(pname);Func<Dictionary<string,object>,string> fn=g=>Fold(Path.GetFileNameWithoutExtension(Convert.ToString(g["part"])));
    var hits=parts.Where(g=>fn(g)==q).ToList();
    if(hits.Count==0){var loose=parts.Where(g=>fn(g).Contains(q)).Select(fn).Distinct().ToList();if(loose.Count==1)hits=parts.Where(g=>fn(g)==loose[0]).ToList();
-    else if(loose.Count>1){matChecks.Add(new{part=pname,expected=want,assigned=(string)null,status="AMBIGUOUS part name ("+string.Join(", ",loose)+")",expected_density_kg_m3=lib==null?(double?)null:lib.density,assigned_density_kg_m3=(object)null,library_names=lib==null?null:new[]{lib.es,lib.en}});notes.Add("Part name "+pname+" matches several parts: "+string.Join(", ",loose)+"; use the exact file name.");continue;}}
-   if(hits.Count==0){matChecks.Add(new{part=pname,expected=want,assigned=(string)null,status="part not found",expected_density_kg_m3=lib==null?(double?)null:lib.density,assigned_density_kg_m3=(object)null,library_names=lib==null?null:new[]{lib.es,lib.en}});notes.Add("Expected material for "+pname+" but no part with that name is in the model.");continue;}
+    else if(loose.Count>1){matChecks.Add(new{part=pname,expected=want,assigned=(string)null,status="AMBIGUOUS part name ("+string.Join(", ",loose)+")",expected_density_kg_m3=expDens,assigned_density_kg_m3=(object)null,library_names=lib==null?null:new[]{lib.es,lib.en}});notes.Add("Part name "+pname+" matches several parts: "+string.Join(", ",loose)+"; use the exact file name.");continue;}}
+   if(hits.Count==0){matChecks.Add(new{part=pname,expected=want,assigned=(string)null,status="part not found",expected_density_kg_m3=expDens,assigned_density_kg_m3=(object)null,library_names=lib==null?null:new[]{lib.es,lib.en}});notes.Add("Expected material for "+pname+" but no part with that name is in the model.");continue;}
    foreach(var g in hits){string have=g["material"] as string;var cur=FindMaterial(have);string status;
+    string mdb=Convert.ToString(g["material_database"]??"");double eff=g["density_kg_m3"]==null?double.NaN:Convert.ToDouble(g["density_kg_m3"]);
+    Func<double,string> D=x=>double.IsNaN(x)?"unknown":x.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    Func<double,bool> effIs=x=>!double.IsNaN(eff)&&!double.IsNaN(x)&&Math.Abs(eff-x)<=x*0.001;
+    double? gDens=expDens;string dsrc=lib!=null?"SolidWorks library":(cwant!=null?"database "+cwant.db:null);
     if(have==null)status="MISSING (no material)";
     else if(!(bool)g["material_known"])status="UNKNOWN (component not loaded)";
     else if((bool)g["mass_override"])status="MASS OVERRIDE (mass not from material)";
     else if(lib!=null&&cur!=null&&cur.id==lib.id){
-     string mdb=Convert.ToString(g["material_database"]??"");bool stdDb=mdb==""||Fold(mdb).Contains("solidworks materials");
-     double eff=g["density_kg_m3"]==null?double.NaN:Convert.ToDouble(g["density_kg_m3"]);
-     status=!stdDb?"same name in a CUSTOM library ("+mdb+"): verify its density":double.IsNaN(eff)||Math.Abs(eff-lib.density)>lib.density*0.001?"name ok but effective density "+(double.IsNaN(eff)?"unknown":eff.ToString(System.Globalization.CultureInfo.InvariantCulture))+" kg/m3 differs from the library "+lib.density:"ok";}
-    else if(lib!=null&&g["density_kg_m3"]!=null&&Math.Abs(Convert.ToDouble(g["density_kg_m3"])-lib.density)<=lib.density*0.001)status="same density, different name";
+     bool stdDb=mdb==""||Fold(mdb).Contains("solidworks materials");
+     // v3.27 the same name in a custom database is ok when that database gives the library density (and the part has it)
+     var asg=stdDb?null:FindCustomMaterial(customs(),mdb,have);bool sameAsLib=asg!=null&&!double.IsNaN(asg.density)&&Math.Abs(asg.density-lib.density)<=lib.density*0.001;
+     if(!stdDb&&asg!=null)dsrc="database "+asg.db;
+     status=!stdDb&&!sameAsLib?"same name in a CUSTOM library ("+mdb+(asg!=null?", "+D(asg.density)+" kg/m3":"")+"): verify its density":!effIs(lib.density)?"name ok but effective density "+D(eff)+" kg/m3 differs from the library "+lib.density:"ok";}
+    // v3.27 a material that is not in the SolidWorks library, and the part has exactly it: ok, with the density of ITS database
+    else if(lib==null&&Fold(have)==Fold(want)){double? cdens;string csrc;status=SameNameCustomStatus(have,mdb,eff,customs(),out cdens,out csrc);gDens=cdens;dsrc=csrc;}
+    else if(lib!=null&&effIs(lib.density))status="same density, different name";
+    else if(lib==null&&cwant!=null&&effIs(cwant.density))status="same density, different name";
     else status="DIFFERENT";
-    if(status!="ok")notes.Add(g["part"]+": material "+(have??"none")+" but the drawing says "+want+(lib!=null?" ("+lib.density+" kg/m3; library name es '"+lib.es+"' / en '"+lib.en+"')":" (not found in the SolidWorks library: check the spelling)")+".");
-    matChecks.Add(new{part=(string)g["part"],expected=want,assigned=have,status=status,expected_density_kg_m3=lib==null?(double?)null:lib.density,assigned_density_kg_m3=g["density_kg_m3"],library_names=lib==null?null:new[]{lib.es,lib.en}});}
+    if(status!="ok")notes.Add(g["part"]+": material "+(have??"none")+" but the drawing says "+want+(lib!=null?" ("+lib.density+" kg/m3; library name es '"+lib.es+"' / en '"+lib.en+"')":cwant!=null?" ("+D(cwant.density)+" kg/m3 in the custom database "+cwant.db+")":" (not found in the SolidWorks library nor in the custom databases of the registered material folders: check the spelling)")+".");
+    matChecks.Add(new{part=(string)g["part"],expected=want,assigned=have,status=status,expected_density_kg_m3=gDens,assigned_density_kg_m3=g["density_kg_m3"],library_names=lib==null?null:new[]{lib.es,lib.en},assigned_database=mdb==""?null:mdb,density_source=dsrc});}
   }
   // ---- comparison with the drawing
   object comparison=null;var causes=new List<string>();

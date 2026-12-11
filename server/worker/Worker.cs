@@ -28,20 +28,36 @@ partial class Worker {
   string id=Str(a,"document_id");if(!owned.ContainsKey(id))throw new Exception("Unknown document_id; use open_copy, resume_copy or create_cylinder first");
   var d=owned[id];int e=0;var active=(IModelDoc2)sw.ActivateDoc3(d.GetTitle(),false,1,ref e); // 1 = swDontRebuildActiveDoc (0 asks the user and can dirty the doc)
   if(external.ContainsKey(id)&&!string.Equals(Path.GetFullPath(d.GetPathName()),external[id],StringComparison.OrdinalIgnoreCase))throw new Exception("Document path changed since sw_open_project (Save As?); its backup no longer covers it. Close it and open it again with sw_open_project.");
-  // managed = directly in Root or in the subfolders the MCP itself saves to (assemblies, drawings)
-  if(!external.ContainsKey(id)&&(!new[]{Root,Path.Combine(Root,"assemblies"),Path.Combine(Root,"drawings")}.Any(dir=>string.Equals(Path.GetDirectoryName(Path.GetFullPath(d.GetPathName())),Path.GetFullPath(dir),StringComparison.OrdinalIgnoreCase))||!InsideRoot(d.GetPathName())))throw new Exception("Document was moved outside the managed folder; refusing edits");
+  // managed = directly in Root or in the subfolders the MCP itself saves to (assemblies, drawings, and v3.43 one folder inside drawings,
+  // where the exercise drawings keep their part copies)
+  Func<string,bool> managedDir=p=>{string dir=Path.GetDirectoryName(Path.GetFullPath(p));
+   return new[]{Root,Path.Combine(Root,"assemblies"),Path.Combine(Root,"drawings")}.Any(x=>string.Equals(dir,Path.GetFullPath(x),StringComparison.OrdinalIgnoreCase))
+    ||string.Equals(Path.GetDirectoryName(dir),Path.GetFullPath(Path.Combine(Root,"drawings")),StringComparison.OrdinalIgnoreCase);};
+  if(!external.ContainsKey(id)&&(!managedDir(d.GetPathName())||!InsideRoot(d.GetPathName())))throw new Exception("Document was moved outside the managed folder; refusing edits");
   if(active==null||!string.Equals(active.GetPathName(),d.GetPathName(),StringComparison.OrdinalIgnoreCase))throw new Exception("Could not activate requested managed document");
-  if(d.GetType()==1&&d.SketchManager.ActiveSketch!=null)throw new Exception("Exit the active sketch before calling this tool");
+  // v3.29: a sketch left open (a failed cut in the Agarradera) blocked EVERY tool and none could close it; this MCP-owned
+  // document is closed out of the sketch here once, keeping the sketch as it is, and the call says so (the next call goes on)
+  if(d.GetType()==1&&d.SketchManager.ActiveSketch!=null){string skn=null;try{skn=((IFeature)d.SketchManager.ActiveSketch).Name;}catch{}
+   try{d.ClearSelection2(true);d.SketchManager.InsertSketch(true);}catch{}
+   if(d.SketchManager.ActiveSketch!=null)throw new Exception("Exit the active sketch before calling this tool (it could not be closed automatically: sw_close_document with discard_changes, then sw_resume_copy)");
+   throw new Exception("An active sketch"+(skn!=null?" ("+skn+")":"")+" was left open (usually by a failed cut or extrude) and blocked every tool; it was closed now and kept in the tree as it was. Call the tool again.");}
   lastDoc=d; return d;
  }
  // v3.8 speed: after each edit only what changed is rebuilt (a full rebuild after EVERY feature made each feature slower than
  // the previous one); one full rebuild runs at the end through op verify_rebuild (part_build calls it before its checks)
  static object Checked(IModelDoc2 d){return Checked(d,false);}
  static object Checked(IModelDoc2 d,bool full){return Checked(d,full,true);}
+ // v3.39: features that were ALREADY broken when the document was opened (a model made by someone else) no longer make every
+ // later edit fail; only new errors do. NoteBroken records them when a document is opened.
+ static Dictionary<string,HashSet<string>> brokenAtOpen=new Dictionary<string,HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+ static void NoteBroken(IModelDoc2 d){try{string p=d.GetPathName();if(string.IsNullOrEmpty(p))return;var hs=new HashSet<string>();
+  foreach(var f in AllFeatures(d)){bool wn=false;int c=f.GetErrorCode2(out wn);if(c!=0&&!wn)hs.Add("e:"+f.Name);var sk=f.GetSpecificFeature2() as ISketch;if(sk!=null){int st=sk.GetConstrainedStatus();if(st==4||st==5||st==6)hs.Add("s:"+f.Name);}}
+  if(hs.Count>0)brokenAtOpen[p]=hs;else brokenAtOpen.Remove(p);}catch{}}
  static object Checked(IModelDoc2 d,bool full,bool inspect){
   if(full)d.ForceRebuild3(false);else d.EditRebuild3();
-  foreach(var f in AllFeatures(d)){bool warning=false;int code=f.GetErrorCode2(out warning);if(code!=0&&!warning)throw new Exception("Rebuild error in "+f.Name+": "+code+". Copy may contain unsaved changes; inspect before continuing.");
-   var sk=f.GetSpecificFeature2() as ISketch;if(sk!=null){int status=sk.GetConstrainedStatus();if(status==4||status==5||status==6)throw new Exception("Invalid sketch "+f.Name+" (status "+status+"). Copy may contain unsaved changes; inspect before continuing.");}}
+  HashSet<string> pre=null;try{string pp=d.GetPathName();if(!string.IsNullOrEmpty(pp))brokenAtOpen.TryGetValue(pp,out pre);}catch{}
+  foreach(var f in AllFeatures(d)){bool warning=false;int code=f.GetErrorCode2(out warning);if(code!=0&&!warning&&(pre==null||!pre.Contains("e:"+f.Name)))throw new Exception("Rebuild error in "+f.Name+": "+code+". Copy may contain unsaved changes; inspect before continuing.");
+   var sk=f.GetSpecificFeature2() as ISketch;if(sk!=null){int status=sk.GetConstrainedStatus();if((status==4||status==5||status==6)&&(pre==null||!pre.Contains("s:"+f.Name)))throw new Exception("Invalid sketch "+f.Name+" (status "+status+"). Copy may contain unsaved changes; inspect before continuing.");}}
   return inspect?Inspect(d):(object)new{checked_only=true};
  }
  // Tight bounding box in mm [xmin,ymin,zmin,xmax,ymax,zmax] from extreme points (GetBodyBox can be loose on curved faces).
@@ -66,6 +82,8 @@ partial class Worker {
    catch(COMException e){sw=null;return new{connected=false,hresult=e.ErrorCode,message="Open SolidWorks normally in the same Windows user session, then retry.",managed_directory=Root};}
   }
   object extraIn;if(TryInstance(op,a,out extraIn))return extraIn;
+  // v3.40 autosave with nothing open in this worker: answer without touching (or starting) SolidWorks
+  if(op=="autosave"&&owned.Count==0&&(!a.ContainsKey("action")||Str(a,"action")=="now"))return new{saved=new object[0],skipped=new object[0],note="This worker has no document open."};
   // v3.6: follow instance changes made by other chats, and drop a SolidWorks that was closed/restarted
   preSplit=new long[8];preSplit[0]=opWatch.ElapsedMilliseconds;var ist=InstanceState();preSplit[1]=opWatch.ElapsedMilliseconds;string ikey=Convert.ToString(ist["mode"])+"|"+(ist.ContainsKey("pid")?Convert.ToString(ist["pid"]):"");
   if(ikey!=swKey){if(swKey!=null&&owned.Count>0)throw new Exception("Another chat switched the MCP to a different SolidWorks while this chat has "+owned.Count+" document(s) open in the previous one; switch back (sw_instance) or close them.");sw=null;swKey=ikey;}
@@ -79,6 +97,7 @@ partial class Worker {
   if(System.Environment.GetEnvironmentVariable("SW_MCP_FAST")!="0")try{sw.CommandInProgress=true;fastSet=true;}catch{}
   preSplit[3]=opWatch.ElapsedMilliseconds;if(DiskRestore().Count>0)ProcessDiskRestore();preSplit[4]=opWatch.ElapsedMilliseconds;
   object extraSh;if(TrySessionHealth(op,a,out extraSh))return extraSh;preSplit[5]=opWatch.ElapsedMilliseconds;
+  if(TryAutosave(op,a,out extraSh))return extraSh;
   if(op=="equations")return ReadEquations(a);
   object extra;if(TryGlobal(op,a,out extra))return extra;
   if(TryProject(op,a,out extra))return extra;
@@ -86,13 +105,13 @@ partial class Worker {
   if(TryAssemblyGlobal(op,a,out extra))return extra;
   if(TryDrawingGlobal(op,a,out extra))return extra;
   if(TrySnapshot(op,a,out extra))return extra;
-  if(op=="resume_copy") {string name=Str(a,"name");if(Path.GetFileName(name)!=name)throw new Exception("Filename required");string path=ManagedPath(name);int e=0,w=0;IModelDoc2 d=(IModelDoc2)sw.GetOpenDocumentByName(path);if(d==null)d=(IModelDoc2)sw.OpenDoc6(path,1,1,"",ref e,ref w);if(d==null)throw new Exception("Cannot open owned copy");string id=Guid.NewGuid().ToString("N");owned.Add(id,d);return new{document_id=id,inspection=Inspect(d)};}
+  if(op=="resume_copy") {string name=Str(a,"name");if(Path.GetFileName(name)!=name)throw new Exception("Filename required");string path=ManagedPath(name);int e=0,w=0;IModelDoc2 d=(IModelDoc2)sw.GetOpenDocumentByName(path);if(d==null)d=(IModelDoc2)sw.OpenDoc6(path,1,1,"",ref e,ref w);if(d==null)throw new Exception("Cannot open owned copy");string id=Guid.NewGuid().ToString("N");owned.Add(id,d);if(!brokenAtOpen.ContainsKey(path))NoteBroken(d);return new{document_id=id,inspection=Inspect(d)};}
   if(op=="open_copy"){
    if(!Path.IsPathRooted(Str(a,"source")))throw new Exception("Source must be an absolute path");string source=Path.GetFullPath(Str(a,"source"));
    var sourceDoc=(IModelDoc2)sw.GetOpenDocumentByName(source);if(sourceDoc!=null&&sourceDoc.GetSaveFlag())throw new Exception("Source has unsaved changes. Save it yourself or choose a saved source; open_copy copies the disk version only.");if(!source.EndsWith(".sldprt",StringComparison.OrdinalIgnoreCase))throw new Exception("Only SLDPRT supported");
    string name=Str(a,"name");if(Path.GetFileName(name)!=name||!name.EndsWith(".sldprt",StringComparison.OrdinalIgnoreCase))throw new Exception("Use a simple .SLDPRT filename");
    string dest=ManagedPath(name);File.Copy(source,dest,false);int err=0,warn=0;var d=(IModelDoc2)sw.OpenDoc6(dest,1,1,"",ref err,ref warn);if(d==null)throw new Exception("OpenDoc6 failed "+err);
-   string id=Guid.NewGuid().ToString("N");owned.Add(id,d);return new{document_id=id,open_errors=err,open_warnings=warn,inspection=Inspect(d)};
+   string id=Guid.NewGuid().ToString("N");owned.Add(id,d);NoteBroken(d);return new{document_id=id,open_errors=err,open_warnings=warn,inspection=Inspect(d)};
   }
   // v3.9 import a neutral file (STEP, IGES, Parasolid, ACIS) as a NEW managed SLDPRT/SLDASM. The source is copied to
   // generated/imports first and only the copy is read, so the user's file is never opened, locked or changed.
@@ -202,6 +221,7 @@ partial class Worker {
   if(TryDrawingEdit(op,a,doc,out extra))return extra;
   if(TryDimLayout(op,a,doc,out extra))return extra;
   if(TryCombine(op,a,doc,out extra))return extra;
+  if(TryWeldment(op,a,doc,out extra))return extra;
   if(TryAppearance(op,a,doc,out extra))return extra;
   if(TryTreeFolder(op,a,doc,out extra))return extra;
   if(TryWrapBoundary(op,a,doc,out extra))return extra;
@@ -209,6 +229,8 @@ partial class Worker {
   if(TrySurface(op,a,doc,out extra))return extra;
   if(TryIsoCheck(op,a,doc,out extra))return extra;
   if(TryPartStages(op,a,doc,out extra))return extra;
+  if(TryRollback(op,a,doc,out extra))return extra;
+  if(TryNamedView(op,a,doc,out extra))return extra;
   if(TrySketchPicture(op,a,doc,out extra))return extra;
   if(TrySectionArea(op,a,doc,out extra))return extra;
   if(op=="preview")return Preview(doc,a);
@@ -220,8 +242,22 @@ partial class Worker {
   if(op=="inspect")return Inspect(doc);
  if(op=="verify_rebuild")return Checked(doc,true);
   if(op=="radius_dimension") {var feature=SketchFeature(doc,Str(a,"sketch"));doc.ClearSelection2(true);feature.Select2(false,0);bool prompt=sw.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate);try{doc.EditSketch();sw.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate,false);var sk=(ISketch)feature.GetSpecificFeature2();var seg=(ISketchSegment)((object[])sk.GetSketchSegments())[Convert.ToInt32(a["segment"])];doc.ClearSelection2(true);seg.Select2(false,0);var dd=(IDisplayDimension)doc.AddRadialDimension2(-.05,-.065,0);if(dd==null)throw new Exception("Radius dimension failed");((IDimension)dd.GetDimension2(0)).SystemValue=Num(a,"radius_mm")/1000;}finally{try{sw.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swInputDimValOnCreate,prompt);}finally{if(doc.SketchManager.ActiveSketch!=null)doc.SketchManager.InsertSketch(true);}}doc.ForceRebuild3(false);return Checked(doc);}
+  // v3.40 sketch_point: move a FREE point of a sketch segment (start, end or center) to to_mm (sketch coordinates); a point held by
+  // dimensions or relations keeps them (SolidWorks solves around it) and the call says where the point really ended up
+  if(op=="sketch_point") {var feature=SketchFeature(doc,Str(a,"sketch"));doc.ClearSelection2(true);feature.Select2(false,0);double[] got=null;
+   var to=Items(a["to_mm"]).Select(v=>Convert.ToDouble(v)/1000).ToArray();string which=Str(a,"point");
+   try{doc.EditSketch();var sk=(ISketch)feature.GetSpecificFeature2();var segs=(object[])sk.GetSketchSegments()??new object[0];int si=Convert.ToInt32(a["segment"]);if(si<0||si>=segs.Length)throw new Exception("segment out of range 0.."+(segs.Length-1));var seg=(ISketchSegment)segs[si];
+    ISketchPoint pt=null;var ell=seg as ISketchEllipse;
+    // v3.48 ellipses: start, end, center, major (end of the major axis) and minor (end of the minor axis); half ellipses of a loft guide had no other way to change size
+    if(ell!=null){pt=(ISketchPoint)(which=="start"?ell.GetStartPoint2():which=="end"?ell.GetEndPoint2():which=="center"?ell.GetCenterPoint2():which=="major"?ell.GetMajorPoint2():which=="minor"?ell.GetMinorPoint2():null);if(pt==null)throw new Exception("for an ellipse point is start, end, center, major or minor");}
+    else if(which=="major"||which=="minor")throw new Exception("major/minor are only for ellipses");
+    else if(which=="center"){var arc=seg as ISketchArc;if(arc==null)throw new Exception("center is only for arcs and circles");pt=(ISketchPoint)arc.GetCenterPoint2();}
+    else{var ln=seg as ISketchLine;var arc=seg as ISketchArc;if(ln!=null)pt=(ISketchPoint)(which=="start"?ln.GetStartPoint2():ln.GetEndPoint2());else if(arc!=null)pt=(ISketchPoint)(which=="start"?arc.GetStartPoint2():arc.GetEndPoint2());else throw new Exception("start/end are for lines and arcs");}
+    if(!pt.SetCoords(to[0],to[1],0))throw new Exception("SolidWorks did not move the point");got=new[]{Math.Round(pt.X*1000,4),Math.Round(pt.Y*1000,4)};}
+   finally{if(doc.SketchManager.ActiveSketch!=null)doc.SketchManager.InsertSketch(true);}
+   doc.ForceRebuild3(false);var chk=Checked(doc);return new{moved_to_mm=got,asked_mm=to.Select(v=>Math.Round(v*1000,4)).ToArray(),inspection=chk};}
   if(op=="relations"||op=="delete_relation") {var f=SketchFeature(doc,Str(a,"sketch"));var sk=(ISketch)f.GetSpecificFeature2();var rels=(object[])sk.RelationManager.GetRelations(0)??new object[0];if(op=="relations"){var result=new List<object>();int i=0;foreach(ISketchRelation rel in rels)result.Add(new{index=i++,type=rel.GetRelationType(),entities=((object[])rel.GetEntities()??new object[0]).Select(EntityInfo).ToArray()});return new{status=sk.GetConstrainedStatus(),relations=result};}doc.ClearSelection2(true);f.Select2(false,0);try{doc.EditSketch();var rel=(ISketchRelation)rels[Convert.ToInt32(a["index"])];if(rel.GetRelationType()!=Convert.ToInt32(a["expected_type"]))throw new Exception("Relation changed");if(!sk.RelationManager.DeleteRelation((SketchRelation)rel))throw new Exception("Delete relation failed");}finally{if(doc.SketchManager.ActiveSketch!=null)doc.SketchManager.InsertSketch(true);}doc.ForceRebuild3(false);return Checked(doc);}
-  if(op=="sketch") {var feature=SketchFeature(doc,Str(a,"name"));var sketch=(ISketch)feature.GetSpecificFeature2();var data=new List<object>();int index=0;foreach(ISketchSegment seg in (object[])sketch.GetSketchSegments()??new object[0]){object details=null;if(seg.GetType()==0){var l=(ISketchLine)seg;var p=(ISketchPoint)l.GetStartPoint2();var q=(ISketchPoint)l.GetEndPoint2();details=new{start=new[]{p.X,p.Y,p.Z},end=new[]{q.X,q.Y,q.Z}};}if(seg.GetType()==1){var arc=(ISketchArc)seg;var p=(ISketchPoint)arc.GetStartPoint2();var q=(ISketchPoint)arc.GetEndPoint2();var c=(ISketchPoint)arc.GetCenterPoint2();details=new{start=new[]{p.X,p.Y,p.Z},end=new[]{q.X,q.Y,q.Z},center=new[]{c.X,c.Y,c.Z},radius=arc.GetRadius()};}var relations=new List<int>();var rs=(object[])seg.GetRelations();if(rs!=null)foreach(ISketchRelation r in rs)relations.Add(r.GetRelationType());data.Add(new{index=index++,type=seg.GetType(),construction=seg.ConstructionGeometry,details=details,relations=relations});}return data;}
+  if(op=="sketch") {var feature=SketchFeature(doc,Str(a,"name"));var sketch=(ISketch)feature.GetSpecificFeature2();var data=new List<object>();int index=0;foreach(ISketchSegment seg in (object[])sketch.GetSketchSegments()??new object[0]){object details=null;if(seg.GetType()==0){var l=(ISketchLine)seg;var p=(ISketchPoint)l.GetStartPoint2();var q=(ISketchPoint)l.GetEndPoint2();details=new{start=new[]{p.X,p.Y,p.Z},end=new[]{q.X,q.Y,q.Z}};}if(seg.GetType()==1){var arc=(ISketchArc)seg;var p=(ISketchPoint)arc.GetStartPoint2();var q=(ISketchPoint)arc.GetEndPoint2();var c=(ISketchPoint)arc.GetCenterPoint2();details=new{start=new[]{p.X,p.Y,p.Z},end=new[]{q.X,q.Y,q.Z},center=new[]{c.X,c.Y,c.Z},radius=arc.GetRadius()};}if(seg.GetType()==2){var el=(ISketchEllipse)seg;Func<object,double[]> P=o=>{var s=(ISketchPoint)o;return new[]{s.X,s.Y,s.Z};};details=new{start=P(el.GetStartPoint2()),end=P(el.GetEndPoint2()),center=P(el.GetCenterPoint2()),major=P(el.GetMajorPoint2()),minor=P(el.GetMinorPoint2())};}var relations=new List<int>();var rs=(object[])seg.GetRelations();if(rs!=null)foreach(ISketchRelation r in rs)relations.Add(r.GetRelationType());data.Add(new{index=index++,type=seg.GetType(),construction=seg.ConstructionGeometry,details=details,relations=relations});}return data;}
   if(op=="tangent") {var feature=SketchFeature(doc,Str(a,"sketch"));doc.ClearSelection2(true);feature.Select2(false,0);try{doc.EditSketch();var sketch=(ISketch)feature.GetSpecificFeature2();var segs=(object[])sketch.GetSketchSegments()??new object[0];int relationCount=((object[])sketch.RelationManager.GetRelations(0)??new object[0]).Length;doc.ClearSelection2(true); ((ISketchSegment)segs[Convert.ToInt32(a["first"])]).Select2(false,0); if(Convert.ToInt32(a["second"])!=Convert.ToInt32(a["first"]))((ISketchSegment)segs[Convert.ToInt32(a["second"])]).Select2(true,0); doc.SketchAddConstraints(a.ContainsKey("constraint")?Str(a,"constraint"):"sgTANGENT");if(((object[])sketch.RelationManager.GetRelations(0)??new object[0]).Length<=relationCount)throw new Exception("No new constraint was added; it may already exist or be incompatible");}finally{if(doc.SketchManager.ActiveSketch!=null)doc.SketchManager.InsertSketch(true);}doc.ForceRebuild3(false);return Checked(doc);}
   if(op=="set_dimension") {var dim=(IDimension)doc.Parameter(Str(a,"name"));if(dim==null)throw new Exception("Dimension not found");double value=Num(a,"value_si");if(double.IsNaN(value)||double.IsInfinity(value)||value<0)throw new Exception("Invalid dimension (negative)");int setResult=dim.SetSystemValue3(value,1,null);if(setResult!=0)throw new Exception("Dimension assignment rejected: "+setResult);doc.ForceRebuild3(false);if(Math.Abs(dim.SystemValue-value)>Math.Max(1e-10,Math.Abs(value)*1e-8))throw new Exception("Dimension did not retain requested value");return Checked(doc);}
   if(op=="geometry") {var faces=new List<object>();object[] bodies=(object[])((IPartDoc)doc).GetBodies2(0,false)??new object[0];int index=0;foreach(IBody2 b in bodies)foreach(IFace2 face in (object[])b.GetFaces()){ISurface surface=(ISurface)face.GetSurface();var edges=new List<object>();foreach(IEdge edge in (object[])face.GetEdges()){ICurve curve=(ICurve)edge.GetCurve();edges.Add(new{circle=curve.IsCircle(),circle_params=curve.IsCircle()?curve.CircleParams:null,start=((IVertex)edge.GetStartVertex())==null?null:((IVertex)edge.GetStartVertex()).GetPoint(),end=((IVertex)edge.GetEndVertex())==null?null:((IVertex)edge.GetEndVertex()).GetPoint()});}faces.Add(new{index=index++,area_mm2=face.GetArea()*1e6,box_m=face.GetBox(),cylinder=surface.IsCylinder()?surface.CylinderParams:null,plane=surface.IsPlane()?surface.PlaneParams:null,edges=edges});}return faces;}
@@ -232,23 +268,40 @@ partial class Worker {
    double s=Num(a,"factor");if(s<0.01||s>100||double.IsNaN(s))throw new Exception("Invalid factor");
    doc.ClearSelection2(true);var f=doc.FeatureManager.InsertScale(0,true,s,s,s);if(f==null)throw new Exception("Scale creation failed");doc.ForceRebuild3(false);return Checked(doc);
   }
-  if(op=="save") {bool allowErrors=Flag(a,"allow_errors");if(doc.GetType()==2)doc.EditRebuild3();else doc.ForceRebuild3(false);var hNow=Health(doc);var problems=HealthProblems(hNow);
+  if(op=="save") {bool allowErrors=Flag(a,"allow_errors");object cleaned=null;if(Flag(a,"clean_view")&&doc.GetType()!=3)cleaned=CleanView(doc);if(doc.GetType()==2)doc.EditRebuild3();else doc.ForceRebuild3(false);var hNow=Health(doc);var problems=HealthProblems(hNow);
    if(doc.GetType()==1&&StageHistory(doc,new Dictionary<string,string>()).All(f=>StageNeutral.Contains(f.GetTypeName2())))problems.RemoveAll(x=>x.StartsWith("Pieza sin cuerpos"));   // v3.22 sketch-only part
    Dictionary<string,object> kb;if(keptBaseline.TryGetValue(doc.GetPathName(),out kb)){var still=HealthRegressions(kb,hNow);if(still.Count==0)keptBaseline.Remove(doc.GetPathName());else problems.AddRange(still.Select(x=>"keep_broken: "+x));}
+   // v3.39 problems the document already had when it was opened (someone else's model) do not block its save
+   HashSet<string> preB=null;try{brokenAtOpen.TryGetValue(doc.GetPathName()??"",out preB);}catch{}
+   if(preB!=null){int quitados=problems.RemoveAll(x=>preB.Any(k=>{string nm=k.Substring(2);return (k.StartsWith("e:")&&x.StartsWith("Error en "+nm+":"))||(k.StartsWith("s:")&&x.StartsWith("Croquis inválido "+nm+" ("));}));
+    if(quitados>0)problems.RemoveAll(x=>{if(!x.StartsWith("GetWhatsWrong: "))return false;int n;return int.TryParse(x.Substring(15).Split(' ')[0],out n)&&n<=preB.Count;});}
    if(problems.Count>0&&!allowErrors)throw new Exception("No se guarda: "+string.Join("; ",problems));object refsSaved=null;
-   if(doc.GetType()==2&&a.ContainsKey("include_references")&&Convert.ToBoolean(a["include_references"])){
-    // Referenced parts/subassemblies marked modified (e.g. converted from an older SolidWorks version): back up every
+   if((doc.GetType()==2||doc.GetType()==3)&&a.ContainsKey("include_references")&&Convert.ToBoolean(a["include_references"])){
+    // v3.38 drawings too: a flat-pattern view adds the SM-FLAT-PATTERN configuration to its part; unsaved, the view
+    // shows the folded part after a restart. Referenced parts/subassemblies marked modified (e.g. converted from an older SolidWorks version): back up every
     // one outside the managed folder FIRST, then save them, so Pack and Go can copy saved files.
     var dirty=new Dictionary<string,IModelDoc2>(StringComparer.OrdinalIgnoreCase);
     foreach(var md in DirtyReferenceDocs(doc))dirty[md.GetPathName()]=md;
+    // SolidWorks does not mark the part modified when a flat-pattern view adds its configuration: save those parts when they are managed copies
+    if(doc.GetType()==3)foreach(object[] sv in (object[])((IDrawingDoc)doc).GetViews()??new object[0])foreach(IView v in sv??new object[0]){try{if(!v.IsFlatPatternView())continue;var rd=v.ReferencedDocument as IModelDoc2;if(rd!=null&&!string.IsNullOrEmpty(rd.GetPathName())&&Path.GetFullPath(rd.GetPathName()).StartsWith(Path.GetFullPath(Root)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))dirty[rd.GetPathName()]=rd;}catch{}}
     var blocked=dirty.Keys.Where(k=>recoveryPending.Contains(k)).ToArray();if(blocked.Length>0)throw new Exception("Saving is blocked for references altered by interference detection: "+string.Join(", ",blocked.Select(Path.GetFileName))+". Nothing was saved.");
     // Codex review: a reference is saved only after a FULL rebuild check and a clean health (a body-less part is refused too)
-     foreach(var kv in dirty){try{Checked(kv.Value,true,false);var hp=HealthProblems(Health(kv.Value,true));if(hp.Count>0&&!allowErrors)throw new Exception(string.Join("; ",hp));}catch(Exception ex){throw new Exception("Reference "+Path.GetFileName(kv.Key)+" has rebuild errors; nothing was saved. "+ex.Message);}}
+    // v3.38 a part made by someone else can arrive with an over-defined sketch (status 4) whose features still build (e.g. a cut of
+    // the flat-pattern configuration): that is reported, not blocking; any feature error or an unsolvable sketch (5, 6) still blocks
+    var overDefined=new List<string>();
+     foreach(var kv in dirty){try{
+      try{Checked(kv.Value,true,false);}catch(Exception ce){
+       bool onlyOver=ce.Message.StartsWith("Invalid sketch")&&AllFeatures(kv.Value).All(f=>{bool wn;int cd=f.GetErrorCode2(out wn);if(cd!=0&&!wn)return false;var sk=f.GetSpecificFeature2() as ISketch;if(sk==null)return true;int st=sk.GetConstrainedStatus();return st!=5&&st!=6;});
+       if(!onlyOver)throw;
+       foreach(var f in AllFeatures(kv.Value)){var sk=f.GetSpecificFeature2() as ISketch;if(sk!=null&&sk.GetConstrainedStatus()==4)overDefined.Add(Path.GetFileNameWithoutExtension(kv.Key)+": "+f.Name);}}
+      var hp=HealthProblems(Health(kv.Value,true));if(hp.Count>0&&!allowErrors)throw new Exception(string.Join("; ",hp));}catch(Exception ex){throw new Exception("Reference "+Path.GetFileName(kv.Key)+" has rebuild errors; nothing was saved. "+ex.Message);}}
     var outside=dirty.Keys.Where(k=>!Path.GetFullPath(k).StartsWith(Path.GetFullPath(Root)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)).ToList();
     object backup=outside.Count>0?BackupFiles(doc.GetPathName(),outside,new List<string>(),"refs"):null;
     var saved=new List<string>();foreach(var kv in dirty){int e1=0,w1=0;if(!kv.Value.Save3(1,ref e1,ref w1)||e1!=0)throw new Exception("Save failed for reference "+kv.Key+" ("+e1+"); saved so far: "+string.Join(", ",saved));saved.Add(Path.GetFileName(kv.Key));if(DiskRestore().Remove(kv.Key))SaveDiskRestore();}
-    refsSaved=new{saved=saved.ToArray(),backup=backup};}
-   int e=0,w=0;bool ok=doc.Save3(1,ref e,ref w);if(!ok||e!=0)throw new Exception("Save failed "+e);savedClean.Add(doc.GetPathName());if(DiskRestore().Remove(doc.GetPathName()))SaveDiskRestore();keptBaseline.Remove(doc.GetPathName());return new{path=doc.GetPathName(),warnings=w,references=refsSaved,saved_with_problems=problems.ToArray(),inspection=Inspect(doc)};}
+    refsSaved=new{saved=saved.ToArray(),backup=backup,over_defined_sketches=overDefined.ToArray()};}
+   // v3.47 a document SolidWorks loaded read-only (e.g. as the reference of a drawing while another session held the file) asks for write access first; refused when someone else has it
+   bool ro=false;try{ro=doc.IsOpenedReadOnly();}catch{}if(ro&&!doc.SetReadOnlyState(false))throw new Exception("Save failed: the document is open read-only and SolidWorks refused write access (another SolidWorks or user has the file open): "+doc.GetPathName());
+   int e=0,w=0;bool ok=doc.Save3(1,ref e,ref w);if(!ok||e!=0)throw new Exception("Save failed "+e+(e==3?" (read-only)":""));savedClean.Add(doc.GetPathName());if(DiskRestore().Remove(doc.GetPathName()))SaveDiskRestore();keptBaseline.Remove(doc.GetPathName());return new{path=doc.GetPathName(),warnings=w,references=refsSaved,clean_view=cleaned,saved_with_problems=problems.ToArray(),inspection=Inspect(doc)};}
   throw new Exception("Unknown operation: "+op);
  }
  // v3.11: every open document the assembly/drawing depends on (all levels) that SolidWorks marks modified. Components only gave the

@@ -42,6 +42,8 @@ partial class Worker {
     d.ClearSelection2(true);
     Action<object,int,string> sel=(o,mark,what)=>{var sd=(SelectData)sm.CreateSelectData();sd.Mark=mark;bool ok;
      if(o is IEdge)ok=((IEntity)o).Select4(true,sd);
+     // v3.32 a reference curve (projected, composite, through points) is a profile or guide too
+     else if(Feature(d,(string)o).GetSpecificFeature2() is IReferenceCurve)ok=Feature(d,(string)o).Select2(true,mark);
      else{var s=SketchFeature(d,(string)o);
       if(how=="contour"){var ct=((object[])((ISketch)s.GetSpecificFeature2()).GetSketchContours()??new object[0]).Cast<ISketchContour>().FirstOrDefault();ok=ct!=null&&ct.Select2(true,sd);
        if(!ok){var ch=((ISketch)s.GetSpecificFeature2()).GetSketchSegments() as object[];ok=ch!=null&&ch.Length>0&&ch.Cast<ISketchSegment>().All(g=>g.Select4(true,sd));}}

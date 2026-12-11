@@ -16,11 +16,17 @@ partial class Worker {
  static double DistTo(object cpo,double[] q){var cp=cpo as double[];if(cp==null||cp.Length<3)return double.MaxValue;return Math.Sqrt(Math.Pow(cp[0]-q[0],2)+Math.Pow(cp[1]-q[1],2)+Math.Pow(cp[2]-q[2],2));}
  static double FaceDistMm(IFace2 f,double[] pmm){var q=pmm.Select(v=>v/1000).ToArray();return DistTo(f.GetClosestPointOn(q[0],q[1],q[2]),q)*1000;}
  static double BodyDistMm(IBody2 b,double[] pmm){double best=double.MaxValue;foreach(IFace2 f in (object[])b.GetFaces()??new object[0])best=Math.Min(best,FaceDistMm(f,pmm));return best;}
+ // v3.31 a point that misses: say the nearest point that is on a face, so the next call can use it (no guessing points on a loft)
+ static string Nearest(IEnumerable<IBody2> bodies,double[] pmm){
+  var q=pmm.Select(v=>v/1000).ToArray();double best=double.MaxValue;double[] bp=null;string bn="";
+  foreach(var b in bodies)foreach(IFace2 f in (object[])b.GetFaces()??new object[0]){var cp=f.GetClosestPointOn(q[0],q[1],q[2]) as double[];double dd=DistTo(cp,q);if(dd<best){best=dd;bp=cp;bn=b.Name;}}
+  return bp==null?"":"; nearest point on a face: ["+string.Join(", ",bp.Take(3).Select(v=>Math.Round(v*1000,3)))+"] on "+bn+" ("+Math.Round(best*1000,3)+" mm away)";
+ }
  // nearest face of any body (solid first, then surface) through the point
  static IFace2 AnyFaceAt(IModelDoc2 d,double[] pmm,string what){
   var hits=new List<IFace2>();
   foreach(var b in BodiesOf(d,0).Concat(BodiesOf(d,1)))foreach(IFace2 f in (object[])b.GetFaces()??new object[0])if(FaceDistMm(f,pmm)<0.05)hits.Add(f);
-  if(hits.Count==0)throw new Exception("No face passes through "+what+" ["+string.Join(", ",pmm)+"] (0.05 mm)");
+  if(hits.Count==0)throw new Exception("No face passes through "+what+" ["+string.Join(", ",pmm)+"] (0.05 mm)"+Nearest(BodiesOf(d,0).Concat(BodiesOf(d,1)),pmm));
   // v3.25 GetClosestPointOn can ignore a face's trim (a ring after sw_split_line "passes through" the point in its hole):
   // when several faces pass, the one whose display mesh is nearest to the point wins
   return hits.Count==1?hits[0]:hits.OrderBy(f=>TessDistMm(f,pmm)).First();
@@ -56,9 +62,42 @@ partial class Worker {
   if(s.Count>1&&s[1].Key-s[0].Key<0.005)throw new Exception(what+" ["+string.Join(", ",pmm)+"] touches two edges (a corner): move it to the middle of the edge");
   return s[0].Value;
  }
+ // v3.30 (Tempest v4 sólido) an open boundary of a surface body: its free edges (one face) chained through their end points.
+ // One point anywhere on it (a corner too) gives the whole loop, so a planar cap needs no point per edge.
+ static bool IsFreeEdge(IEdge e){var two=(object[])e.GetTwoAdjacentFaces2();return two==null||two.Count(x=>x!=null)<2;}
+ static double[] VertexPt(object v){try{return v==null?null:(double[])((IVertex)v).GetPoint();}catch{return null;}}
+ static bool SamePt(double[] p,double[] q){return p!=null&&q!=null&&Math.Abs(p[0]-q[0])+Math.Abs(p[1]-q[1])+Math.Abs(p[2]-q[2])<1e-6;}
+ static bool SameEdge(IEdge x,IEdge y){if(ReferenceEquals(x,y))return true;var a=EdgeMidMm(x);var b=EdgeMidMm(y);return a!=null&&b!=null&&a.SequenceEqual(b)&&SamePt(VertexPt(x.GetStartVertex()),VertexPt(y.GetStartVertex()));}
+ static List<IEdge> OpenLoopAt(IModelDoc2 d,double[] pmm){
+  var q=pmm.Select(v=>v/1000).ToArray();IEdge best=null;IBody2 body=null;double bd=double.MaxValue;
+  foreach(var b in BodiesOf(d,1))foreach(IEdge e in (object[])b.GetEdges()??new object[0])if(IsFreeEdge(e)){double dd=DistTo(e.GetClosestPointOn(q[0],q[1],q[2]),q)*1000;if(dd<bd){bd=dd;best=e;body=b;}}
+  if(best==null||bd>0.5)return null;
+  var free=((object[])body.GetEdges()??new object[0]).Cast<IEdge>().Where(IsFreeEdge).Select(e=>new{e,s=VertexPt(e.GetStartVertex()),t=VertexPt(e.GetEndVertex())}).ToList();
+  var start=free.FirstOrDefault(x=>SameEdge(x.e,best));if(start==null)return new List<IEdge>{best};
+  var loop=new List<int>{free.IndexOf(start)};bool grew=true;
+  while(grew){grew=false;for(int i=0;i<free.Count;i++){if(loop.Contains(i))continue;var f=free[i];
+    if(loop.Any(j=>SamePt(free[j].s,f.s)||SamePt(free[j].s,f.t)||SamePt(free[j].t,f.s)||SamePt(free[j].t,f.t))){loop.Add(i);grew=true;}}}
+  return loop.Select(i=>free[i].e).ToList();
+ }
+ // points along an edge (mm); the parameters can come back negated on reversed edges, as in EdgeMidMm
+ static List<double[]> EdgeSamplesMm(IEdge e,int n){var r=new List<double[]>();try{var cp=(double[])e.GetCurveParams2();var c=(ICurve)e.GetCurve();
+   for(int i=0;i<=n;i++){double t=cp[6]+(cp[7]-cp[6])*i/n;double[] p=null;double best=double.MaxValue;
+    foreach(double tt in new[]{t,-t}){var q=(double[])c.Evaluate2(tt,0);if(q==null)continue;var on=(double[])e.GetClosestPointOn(q[0],q[1],q[2]);double dd=on==null?double.MaxValue:Math.Sqrt(Math.Pow(on[0]-q[0],2)+Math.Pow(on[1]-q[1],2)+Math.Pow(on[2]-q[2],2));if(dd<best){best=dd;p=q;}}
+    if(p!=null&&best<1e-5)r.Add(new[]{p[0]*1000,p[1]*1000,p[2]*1000});}}catch(Exception ex){LastSampleError=ex.Message;}return r;}
+ static string LastSampleError;
+ // how far a loop of edges is from a plane (mm): the plane through the centroid and the two points that span it most
+ static string LoopFlatness(List<IEdge> es){
+  LastSampleError=null;var P=es.SelectMany(e=>EdgeSamplesMm(e,16)).ToList();
+  if(P.Count<3)return " | (flatness not measured: "+P.Count+" points sampled on "+es.Count+" edge(s)"+(LastSampleError!=null?", "+LastSampleError:"")+")";
+  double[] c={P.Average(p=>p[0]),P.Average(p=>p[1]),P.Average(p=>p[2])};Func<double[],double[]> rel=p=>new[]{p[0]-c[0],p[1]-c[1],p[2]-c[2]};
+  Func<double[],double[],double[]> cross=(u,v)=>new[]{u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]};Func<double[],double> len=u=>Math.Sqrt(u[0]*u[0]+u[1]*u[1]+u[2]*u[2]);
+  var a=rel(P.OrderByDescending(p=>len(rel(p))).First());var n=P.Select(p=>cross(a,rel(p))).OrderByDescending(len).First();double ln=len(n);if(ln<1e-12)return "";
+  double dev=P.Max(p=>{var r=rel(p);return Math.Abs(r[0]*n[0]+r[1]*n[1]+r[2]*n[2])/ln;});
+  return dev<0.001?" | the loop is flat (within 0.001 mm): check that it is ONE closed loop with no gap":" | the loop is up to "+Math.Round(dev,4)+" mm out of plane: a planar surface needs it exactly flat (points of a 3D sketch rounded to 0.1 mm do this: give them 3-4 decimals), or use action fill";
+ }
  static IBody2 SheetAt(IModelDoc2 d,double[] pmm,string what){
   var hit=BodiesOf(d,1).Select(b=>new{b,dist=BodyDistMm(b,pmm)}).OrderBy(x=>x.dist).FirstOrDefault();
-  if(hit==null||hit.dist>0.05)throw new Exception("No surface body passes through "+what+" ["+string.Join(", ",pmm)+"]; surface bodies: "+string.Join(", ",BodiesOf(d,1).Select(b=>b.Name)));
+  if(hit==null||hit.dist>0.05)throw new Exception("No surface body passes through "+what+" ["+string.Join(", ",pmm)+"]; surface bodies: "+string.Join(", ",BodiesOf(d,1).Select(b=>b.Name))+Nearest(BodiesOf(d,1),pmm));
   return hit.b;
  }
  static List<double[]> Pts(Dictionary<string,object> a,string k){return a.ContainsKey(k)?Items(a[k]).Select(o=>Xyz(o,k)).ToList():new List<double[]>();}
@@ -99,7 +138,7 @@ partial class Worker {
    d.SetSaveFlag();d.GraphicsRedraw2();
    result=new{action=act,bodies=hit.Select(b=>b.Name).ToArray(),visible_surface_bodies=BodiesOf(d,1).Length,note="Unsaved until sw_save."};return true;}
   var had=FeatureNames(d);int s0=BodiesOf(d,0).Length,h0=BodiesOf(d,1).Length;double v0=s0>0?PartVolumeMm3(d):0;
-  var fm=d.FeatureManager;var tried=new List<string>();object made=null;List<IFeature> loftProfiles=null,loftGuides=null;
+  var fm=d.FeatureManager;var tried=new List<string>();object made=null;List<IFeature> loftProfiles=null,loftGuides=null;List<IEdge> planarEdges=null;string planarFlat=null;
   Func<string,IFeature> sketch=n=>{var s=SketchFeature(d,n);return s;};
   try{
    d.ClearSelection2(true);
@@ -130,8 +169,18 @@ partial class Worker {
      made=fm.InsertRevolvedRefSurface((a.ContainsKey("angle_deg")?Num(a,"angle_deg"):360)*Math.PI/180,Flag(a,"reverse"),0,0);
      break;}
     case "planar":{
-     if(a.ContainsKey("sketch")){var sk=sketch(Str(a,"sketch"));if(!sk.Select2(false,0))throw new Exception("Cannot select sketch "+sk.Name);}
-     else{var ep=Pts(a,"edge_points_mm");if(ep.Count==0)throw new Exception("planar needs sketch or edge_points_mm (a closed loop of edges)");foreach(var p in ep)Mark(d,AnyEdgeAt(d,p,"edge_points_mm"),0,"edge");}
+     if(a.ContainsKey("sketch")){var sk=sketch(Str(a,"sketch"));
+      if(sk.GetTypeName2()=="3DProfileFeature")throw new Exception("planar needs a flat 2D sketch: "+sk.Name+" is a 3D sketch. Give edge_points_mm instead: one point on the open edge it left (for a loft end, a point of that profile)");
+      if(!sk.Select2(false,0))throw new Exception("Cannot select sketch "+sk.Name);}
+     else{var ep=Pts(a,"edge_points_mm");if(ep.Count==0)throw new Exception("planar needs sketch or edge_points_mm (a point on each closed loop of edges)");
+      // v3.30 a point on an open edge of a surface body selects that whole open boundary (corners are fine); other edges one by one
+      var sel=new List<IEdge>();
+      foreach(var p in ep){var loop=OpenLoopAt(d,p);
+       if(loop!=null)tried.Add("open boundary at ["+string.Join(", ",p)+"]: "+loop.Count+" edge(s)");else loop=new List<IEdge>{AnyEdgeAt(d,p,"edge_points_mm")};
+       foreach(var e in loop)if(!sel.Any(x=>SameEdge(x,e)))sel.Add(e);}
+      // measured BEFORE the attempt: a failed InsertPlanarRefSurface disconnects these edges (RPC_E_DISCONNECTED, seen in CAD)
+      planarEdges=sel;try{planarFlat=LoopFlatness(sel);}catch(Exception ex){planarFlat=" | flatness check failed: "+ex.Message;}
+      foreach(var e in sel)Mark(d,e,0,"edge");}
      made=d.InsertPlanarRefSurface();break;}
     case "loft":{
      var pr=Items(a["profiles"]).Select(Convert.ToString).ToList();if(pr.Count<2)throw new Exception("loft needs at least 2 profiles");
@@ -159,10 +208,30 @@ partial class Worker {
      if(made==null&&t==2)made=RuledNormalBand(d,ep,Num(a,"distance_mm"),Flag(a,"reverse"),had,tried);
      if(made==null)throw new Exception("Ruled surface failed (tried: "+string.Join("; ",tried)+"): the edges must be edges of a face or surface; tapered and perpendicular need a direction");break;}
     case "fill":{
-     var ep=Pts(a,"edge_points_mm");if(ep.Count==0)throw new Exception("fill needs edge_points_mm (the closed boundary)");var edges=ep.Select(p=>AnyEdgeAt(d,p,"edge_points_mm")).ToList();
+     var ep=Pts(a,"edge_points_mm");
+     // v3.33 profiles (sketches) close the boundary together with single edges; contact is for the edges only
+     var fs=a.ContainsKey("profiles")?Items(a["profiles"]).Select(v=>Convert.ToString(v)).ToList():new List<string>();
+     if(ep.Count==0&&fs.Count==0)throw new Exception("fill needs edge_points_mm (the closed boundary) or profiles");
+     // v3.31 a point on an open edge of a surface body takes that whole open boundary (a loft end split by its guides is 2 edges)
+     var edges=new List<IEdge>();foreach(var p in ep){var loop=fs.Count>0?null:OpenLoopAt(d,p);if(loop!=null)tried.Add("open boundary at ["+string.Join(", ",p)+"]: "+loop.Count+" edge(s)");else loop=new List<IEdge>{AnyEdgeAt(d,p,"edge_points_mm")};foreach(var e in loop)if(!edges.Any(x=>SameEdge(x,e)))edges.Add(e);}
      int opt=(Flag(a,"form_solid")?(int)swFeatureFillSurfaceOptions_e.swTryToFormSolid:0)|(Flag(a,"knit")?(int)swFeatureFillSurfaceOptions_e.swMergeResult:0);
+     if(fs.Count>0){
+      string cS=a.ContainsKey("contact")?Str(a,"contact"):"contact";int cv=cS=="contact"?0:cS=="tangent"?1:cS=="curvature"?2:-1;if(cv<0)throw new Exception("contact: contact, tangent or curvature");
+      // a sketch is one boundary entity; marks 257 contact, 513 tangent, 1025 curvature (API help)
+      foreach(var v in new[]{new{opt2=false,how="sketch"},new{opt2=false,how="segments"},new{opt2=true,how="sketch"},new{opt2=true,how="segments"}}){bool opt2=v.opt2;string how=v.how;
+       d.ClearSelection2(true);var ents=new List<object>();var ctl=new List<int>();
+       foreach(var e in edges){Mark(d,e,cv==0?257:cv==1?513:1025,"edge");ents.Add(e);ctl.Add(cv);}
+       foreach(var n in fs){var sk=SketchFeature(d,n);
+        if(how=="sketch"){if(!sk.Select2(true,257))throw new Exception("Cannot select the sketch "+n);ents.Add(sk);ctl.Add(0);}
+        else foreach(ISketchSegment g in ((object[])((ISketch)sk.GetSpecificFeature2()).GetSketchSegments()??new object[0])){if(g.ConstructionGeometry)continue;var sd=(SelectData)((ISelectionMgr)d.SelectionManager).CreateSelectData();sd.Mark=257;if(!g.Select4(true,sd))throw new Exception("Cannot select a segment of "+n);ents.Add(g);ctl.Add(0);}}
+       int o2=opt|(opt2?(int)swFeatureFillSurfaceOptions_e.swOptimizeSurface:0);tried.Add("fill "+how+(opt2?" optimized":""));
+       try{made=fm.InsertFillSurface2(3,o2,ents.ToArray(),ctl.ToArray(),null,null);}catch(Exception ex){tried.Add(ex.Message);}
+       if(made!=null||NewFeature(d,had)!=null)break;}
+      break;}
      foreach(int mark in new[]{1,0}){d.ClearSelection2(true);foreach(var e in edges)Mark(d,e,mark,"edge");tried.Add("fill mark "+mark);
-      made=fm.InsertFillSurface2(2,opt,edges.Cast<object>().ToArray(),edges.Select(x=>0).ToArray(),null,null);if(made!=null||NewFeature(d,had)!=null)break;}
+      // v3.31 contact: contact (default), tangent or curvature to the faces of those edges (tangent on a tube end makes a dome)
+      string ctS=a.ContainsKey("contact")?Str(a,"contact"):"contact";int ct=ctS=="contact"?0:ctS=="tangent"?1:ctS=="curvature"?2:-1;if(ct<0)throw new Exception("contact: contact, tangent or curvature");
+      made=fm.InsertFillSurface2(2,opt,edges.Cast<object>().ToArray(),edges.Select(x=>ct).ToArray(),null,null);if(made!=null||NewFeature(d,had)!=null)break;}
      break;}
     case "knit":{
      var bp=Pts(a,"body_points_mm");var bodies=bp.Count>0?bp.Select(p=>SheetAt(d,p,"body_points_mm")).Distinct().ToList():BodiesOf(d,1).ToList();
@@ -199,8 +268,26 @@ partial class Worker {
      }
      break;}
     case "cut_with_surface":{
-     var b=SheetAt(d,Xyz(a["body_point_mm"],"body_point_mm"),"body_point_mm");Mark(d,b,0,"surface body "+b.Name);
-     int err;made=fm.InsertCutSurface(Flag(a,"reverse"),0,true,true,null,out err);if(made==null&&err!=0)tried.Add("error "+err);break;}
+     var b=SheetAt(d,Xyz(a["body_point_mm"],"body_point_mm"),"body_point_mm");
+     // v3.29 target_points_mm (Agarradera): a point ON a face of each solid to cut fills BodiesToCut; with AutoSelect the cut
+     // failed when another body stayed whole on the removed side, or did nothing when the extended plane missed a body
+     object targets=null;bool auto=true;var cutPts=Pts(a,"target_points_mm");var picked=new List<IBody2>();
+     if(cutPts.Count>0){var solids=BodiesOf(d,0);
+      foreach(var p in cutPts){var h=solids.Select(s=>new{s,dist=BodyDistMm(s,p)}).OrderBy(x=>x.dist).FirstOrDefault();
+       if(h==null||h.dist>0.05)throw new Exception("No solid body has a face through target_points_mm ["+string.Join(", ",p)+"]; give a point ON a face of each body to cut (solid bodies: "+string.Join(", ",solids.Select(s=>s.Name))+")");
+       if(!picked.Any(q=>sw.IsSame(q,h.s)==(int)swObjectEquality.swObjectSame))picked.Add(h.s);}
+      targets=picked.Cast<object>().ToArray();auto=false;tried.Add("bodies to cut: "+string.Join(", ",picked.Select(x=>x.Name)));}
+     Mark(d,b,0,"surface body "+b.Name);
+     int err;bool rev=Flag(a,"reverse");made=fm.InsertCutSurface(rev,0,true,auto,targets,out err);if(made==null&&err!=0)tried.Add("error "+err);
+     // v3.30 measured: a plain object[] of bodies gave error 1; retry wrapped for COM, then with the bodies selected (marks 2 and 1)
+     if(made==null&&picked.Count>0){
+      d.ClearSelection2(true);Mark(d,b,0,"surface body "+b.Name);
+      made=fm.InsertCutSurface(rev,0,true,false,picked.Select(x=>new System.Runtime.InteropServices.DispatchWrapper(x)).ToArray(),out err);
+      if(made==null)tried.Add("bodies wrapped for COM: error "+err);
+      foreach(int mk in new[]{2,1}){if(made!=null)break;
+       d.ClearSelection2(true);Mark(d,b,0,"surface body "+b.Name);foreach(var x in picked)Mark(d,x,mk,"body to cut "+x.Name);
+       made=fm.InsertCutSurface(rev,0,true,false,null,out err);if(made==null)tried.Add("bodies selected with mark "+mk+": error "+err);}}
+     break;}
     case "extend":{
      var ep=Pts(a,"edge_points_mm");if(ep.Count==0)throw new Exception("extend needs edge_points_mm");foreach(var p in ep)Mark(d,AnyEdgeAt(d,p,"edge_points_mm"),0,"edge");
      d.InsertExtendSurface(Flag(a,"linear"),(int)swSurfaceExtendEndCond_e.swSurfaceExtendEndCondDistance,Num(a,"distance_mm")/1000);break;}
@@ -242,6 +329,7 @@ partial class Worker {
   }finally{d.ClearSelection2(true);}
   var nf=made as IFeature??NewFeature(d,had);
   if(nf==null){string chk="";if(loftGuides!=null&&loftGuides.Count>0)try{chk=" | loft_check: "+Json.Serialize(LoftCheck(d,loftProfiles,loftGuides));}catch(Exception ex){chk=" | loft_check failed: "+ex.Message;}
+   if(act=="planar"&&planarFlat!=null)chk+=planarFlat;
    throw new Exception("Surface "+act+" failed"+(tried.Count>0?" (tried: "+string.Join("; ",tried)+")":"")+": "+Why(act)+chk);}
   d.EditRebuild3();
   // the TryToFormSolid argument can come back ignored: turn it on in the feature definition when the knit is closed
@@ -297,7 +385,7 @@ partial class Worker {
    case "planar":return "the sketch or the edges must be ONE closed, flat loop (inner loops make holes)";
    case "knit":return "the surfaces must share their edges (within gap_tolerance_mm)";
    case "thicken":case "thicken_cut":return "the thickness may not fit the curvature, or the cut does not reach the body";
-   case "cut_with_surface":return "the surface must cross the whole solid; reverse keeps the other side";
+   case "cut_with_surface":return "the surface must cross the whole solid; reverse keeps the other side; target_points_mm (a point on a face of each solid) cuts only those bodies";
    case "trim":return "the tool must cross the surface, and every keep point must lie on a piece";
    case "fill":return "the edges must form one closed boundary";
    case "join":return "face_point_mm must be inside the area where the two solids touch, on a flat face";

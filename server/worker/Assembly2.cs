@@ -13,6 +13,17 @@ partial class Worker {
  // v3.8 speed: inside assembly_batch the part documents opened to insert components stay open until the batch ends (six bolts of
  // one file used to open and close it six times); closed by AssemblyBatch
  static List<IModelDoc2> batchOpened;
+ // v3.27 add_mate with expect that had to flip answers {flipped_for_expect, first_try_origin_mm, mate_result}; the mate fields
+ // (mate, error_code, is_warning, moved_components...) are inside mate_result. assembly_batch read .mate of the wrapper, got null
+ // ("Referencia a objeto no establecida") and rolled back a whole build whose flipped mate was right (cohete C1, 27-nov).
+ // firstTry: the origin of the first (wrong) side, null when the mate was not flipped.
+ static object UnwrapMateResult(object r,out double[] firstTry){
+  firstTry=null;if(r==null)throw new Exception("add_mate returned nothing");
+  var mr=r.GetType().GetProperty("mate_result");if(mr==null)return r;
+  var inner=mr.GetValue(r,null);if(inner==null)throw new Exception("add_mate flipped for expect but returned no mate_result");
+  var ft=r.GetType().GetProperty("first_try_origin_mm");firstTry=ft==null?null:ft.GetValue(r,null) as double[];if(firstTry==null)firstTry=new double[0];
+  double[] deeper;var x=UnwrapMateResult(inner,out deeper);return x;
+ }
  static readonly Dictionary<string,int> MateTypes=new Dictionary<string,int>{
   {"coincident",(int)swMateType_e.swMateCOINCIDENT},{"concentric",(int)swMateType_e.swMateCONCENTRIC},{"perpendicular",(int)swMateType_e.swMatePERPENDICULAR},
   {"parallel",(int)swMateType_e.swMatePARALLEL},{"distance",(int)swMateType_e.swMateDISTANCE},{"angle",(int)swMateType_e.swMateANGLE},
