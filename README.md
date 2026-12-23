@@ -10,9 +10,13 @@ Works with **Claude Desktop, Claude Code, OpenAI Codex (CLI / IDE)** and any MCP
 
 [Español](README.es.md) · [Install](docs/INSTALL.md) · [All tools and options](docs/TOOLS.md) · [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
 
-![Pegboard assembly built in one call](docs/images/pegboard_iso.png) ![Its drawing, made by the same call](docs/images/pegboard_drawing.png)
+| Hawker Tempest Mk II: surfaces, split lines and paint | 1 m model rocket: views, section, balloons and BOM |
+|---|---|
+| ![Hawker Tempest Mk II modelled with surfaces, with camouflage and roundels](docs/images/tempest_surfaces.png) | ![Drawing of a model rocket with section A-A, balloons and a BOM with material and mass](docs/images/rocket_drawing.png) |
 
-*A pegboard with 32 components (4 parts generated from their recipes, 6 bolts, 24 pivots from a circular pattern, 23 mates) built, verified and drawn by **one** `sw_assembly_build` call: mass 3864.0278 g and center of mass (0, 0, 13.7356) mm ready in about 2-3 minutes from scratch on a laptop, including starting SolidWorks; about 75 s when the parts already exist.*
+*The Tempest is a surface model; its camouflage and roundels are split lines with a colour per face. The rocket is an assembly of 11 components (7 different parts); its BOM carries the material and mass of each part.*
+
+*Measured example: a pegboard with 32 components (4 parts generated from their recipes, 6 bolts, 24 pivots from a circular pattern, 23 mates) built, verified and drawn by **one** `sw_assembly_build` call: mass 3864.0278 g and center of mass (0, 0, 13.7356) mm ready in about 2-3 minutes from scratch on a laptop, including starting SolidWorks; about 75 s when the parts already exist.*
 
 ## What it can do
 
@@ -27,13 +31,13 @@ Works with **Claude Desktop, Claude Code, OpenAI Codex (CLI / IDE)** and any MCP
 | **Exchange** | Import STEP / IGES / Parasolid / ACIS (`sw_import_model`, always from a copy), export STEP, IGES, x_t, STL, PDF, DXF, DWG one by one or in batches, Pack and Go. |
 | **Safety** | Only files it created or user files opened with an automatic backup are edited; every edit is health-checked and **rolled back automatically** if it breaks something; saving is blocked after an unverified restore; with `sw_exam_ready` / `sw_instance start` the MCP works in its own minimized SolidWorks, separate from the one you are using. |
 
-![Reading a DXF: every dimension with the part points it measures](docs/images/dxf_dimensions.png)
+![Reading the DXF of a ventilation hood: every dimension with the part points it measures](docs/images/hood_dxf_dimensions.png)
 
-<sub>Above: `sw_drawing_read action: dimensions` on a DXF - each dimension drawn between the two points it measures, views boxed and numbered.</sub>
+<sub>Above: `sw_drawing_read action: dimensions` on the DXF of a sheet-metal ventilation hood - each dimension drawn between the two points it measures (part of the sheet).</sub>
 
-| Section view through a hole | Hidden pin gets a section + balloon automatically | Sheet metal: sketched bend, hem and flat pattern |
+| Rocket: section A-A and motor mount detail | Helicopter: parts hidden inside (4 and 5) get their balloon in a section | Sheet metal: ventilation hood and its flat pattern with bend lines |
 |---|---|---|
-| ![](docs/images/section_through_hole.png) | ![](docs/images/auto_section_balloon.png) | ![](docs/images/sheet_metal_flat_pattern.png) |
+| ![Section of a model rocket with a detail of the motor mount](docs/images/rocket_section.png) | ![Helicopter assembly with 11 balloons, BOM and a section](docs/images/helicopter_balloons.png) | ![Ventilation hood and its flat pattern](docs/images/sheet_metal_hood.png) |
 
 ## Quick start
 

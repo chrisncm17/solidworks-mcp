@@ -6,9 +6,11 @@
 
 Funciona con **Claude Desktop, Claude Code, OpenAI Codex (CLI / IDE)** y cualquier cliente MCP que pueda lanzar un servidor local (stdio).
 
-![Tablero con pivotes armado en una llamada](docs/images/pegboard_iso.png)
+![Hawker Tempest Mk II hecho con superficies, con camuflaje y escarapelas](docs/images/tempest_surfaces.png)
 
-*Tablero con 32 componentes (4 piezas generadas desde su receta, 6 pernos, 24 pivotes por patrón circular, 23 relaciones) armado, verificado y con plano en **una** llamada de `sw_assembly_build`: masa 3864.0278 g y CM (0, 0, 13.7356) mm en 2–3 min desde cero en una laptop, incluido el arranque de SolidWorks; unos 75 s si las piezas ya existen.*
+*Hawker Tempest Mk II hecho con superficies; el camuflaje y las escarapelas son líneas de partición con un color por cara.*
+
+*Ejemplo medido: tablero con 32 componentes (4 piezas generadas desde su receta, 6 pernos, 24 pivotes por patrón circular, 23 relaciones) armado, verificado y con plano en **una** llamada de `sw_assembly_build`: masa 3864.0278 g y CM (0, 0, 13.7356) mm en 2–3 min desde cero en una laptop, incluido el arranque de SolidWorks; unos 75 s si las piezas ya existen.*
 
 ## Qué hace
 - **Piezas:** `sw_part_build` arma una pieza descrita en JSON (`part-ir/1`) y la compara con su caja, volumen o masa esperados.
